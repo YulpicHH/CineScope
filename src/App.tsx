@@ -25,6 +25,9 @@ const HistoryPage = lazy(() =>
 const ProfilePage = lazy(() =>
   import('./pages/ProfilePage').then((m) => ({ default: m.ProfilePage })),
 );
+const DownloadsPage = lazy(() =>
+  import('./pages/DownloadsPage').then((m) => ({ default: m.DownloadsPage })),
+);
 
 function RouteFallback() {
   return (
@@ -53,6 +56,7 @@ function AppRoutes() {
           <Route path="/library" element={<LibraryPage />} />
           <Route path="/history" element={<HistoryPage />} />
           <Route path="/mood" element={<Navigate to="/catalog?panel=mood" replace />} />
+          <Route path="/downloads" element={<DownloadsPage />} />
           <Route path="/profile" element={<ProfilePage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

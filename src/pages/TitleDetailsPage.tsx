@@ -11,7 +11,9 @@ import {
   BookOpen,
   Bookmark,
   Check,
+  Download,
   ExternalLink,
+  HardDrive,
   Heart,
   KeyRound,
   Loader2,
@@ -22,6 +24,8 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import { MediaCarousel } from '../components/cards/MediaCarousel';
+import { OfflineDownloadModal } from '../components/offline/OfflineDownloadModal';
+import { OfflineVideoPlayer } from '../components/offline/OfflineVideoPlayer';
 import { DescriptionModal } from '../components/ui/DescriptionModal';
 import { BackdropArtwork, PosterArtwork } from '../components/ui/PosterArtwork';
 import { DetailsSkeleton } from '../components/ui/Skeleton';
@@ -33,6 +37,11 @@ import {
   resolveWatchLink,
   type KinopoiskWatchResolution,
 } from '../services/kinopoisk';
+import {
+  isOfflineSupported,
+  listOfflineItems,
+  type OfflineMediaItem,
+} from '../services/offlineService';
 import { getTitleDetails } from '../services/tmdb';
 import type { MediaType, TitleDetailsData } from '../types';
 import {
@@ -40,7 +49,7 @@ import {
   formatSeasonsCount,
   formatVoteCount,
 } from '../utils/formatters';
-import { buildProfileImageProps } from '../utils/imageUrl';
+import { buildProfileImageProps, buildTmdbImageUrl } from '../utils/imageUrl';
 import { getLastCatalogSearch } from '../utils/catalogSessionCache';
 import {
   getRouteScroll,
@@ -102,6 +111,33 @@ export function TitleDetailsPage() {
   const [missingKeyNotice, setMissingKeyNotice] = useState(false);
   const [watchWindowError, setWatchWindowError] = useState<string | null>(null);
   const [isDescriptionOpen, setIsDescriptionOpen] = useState(false);
+
+  const offlineSupported = isOfflineSupported();
+  const [offlineBaseUrl, setOfflineBaseUrl] = useState('');
+  const [offlineMatches, setOfflineMatches] = useState<OfflineMediaItem[]>([]);
+  const [isOfflineDownloadOpen, setIsOfflineDownloadOpen] = useState(false);
+  const [activeOfflineItem, setActiveOfflineItem] =
+    useState<OfflineMediaItem | null>(null);
+
+  const refreshOfflineMatches = useCallback(async () => {
+    if (!offlineSupported || !Number.isFinite(id)) return;
+    try {
+      const snapshot = await listOfflineItems();
+      setOfflineBaseUrl(snapshot.baseUrl);
+      setOfflineMatches(
+        snapshot.items.filter(
+          (entry) => entry.tmdbId === id && entry.mediaType === mediaType,
+        ),
+      );
+    } catch {
+      // Не мешаем просмотру карточки при ошибке чтения локального манифеста
+    }
+  }, [offlineSupported, id, mediaType]);
+
+  useEffect(() => {
+    if (!offlineSupported) return;
+    void refreshOfflineMatches();
+  }, [offlineSupported, refreshOfflineMatches]);
 
   const primaryTrailerKey = details?.videos?.[0]?.key ?? null;
   const [trailerEmbedUrl, setTrailerEmbedUrl] = useState<string | null>(() => {
@@ -576,6 +612,41 @@ export function TitleDetailsPage() {
                   </button>
                 ) : null}
 
+                {offlineSupported ? (
+                  <>
+                    {offlineMatches.length > 0 && offlineBaseUrl ? (
+                      <button
+                        type="button"
+                        data-testid="watch-offline-button"
+                        onClick={() => setActiveOfflineItem(offlineMatches[0])}
+                        className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-xl border border-emerald-400/35 bg-emerald-500/20 px-4 py-2.5 text-sm font-semibold text-emerald-100 transition-colors hover:bg-emerald-500/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090B10]"
+                      >
+                        <HardDrive className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>
+                          Смотреть офлайн
+                          {offlineMatches.length > 1
+                            ? ` (${offlineMatches.length})`
+                            : ''}
+                        </span>
+                      </button>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      data-testid="download-offline-button"
+                      onClick={() => setIsOfflineDownloadOpen(true)}
+                      className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-xl border border-white/20 bg-white/10 px-4 py-2.5 text-sm font-medium text-slate-100 transition-colors hover:bg-white/20 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090B10]"
+                    >
+                      <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>
+                        {offlineMatches.length > 0
+                          ? 'Скачать ещё'
+                          : 'Скачать для офлайн'}
+                      </span>
+                    </button>
+                  </>
+                ) : null}
+
                 <button
                   type="button"
                   onClick={() => toggleWatchlist(item)}
@@ -897,6 +968,50 @@ export function TitleDetailsPage() {
         directors={directors.map((d) => d.name)}
         writers={writers.map((w) => w.name)}
       />
+
+      {offlineSupported ? (
+        <>
+          <OfflineDownloadModal
+            open={isOfflineDownloadOpen}
+            onClose={() => setIsOfflineDownloadOpen(false)}
+            onDownloadStarted={() => void refreshOfflineMatches()}
+            target={{
+              tmdbId: item.id,
+              mediaType: item.mediaType,
+              title: item.title,
+              originalTitle: item.originalTitle,
+              year:
+                Number.isFinite(Number.parseInt(item.year, 10)) &&
+                Number.parseInt(item.year, 10) > 1800
+                  ? Number.parseInt(item.year, 10)
+                  : null,
+              overview: item.overview,
+              posterUrl: buildTmdbImageUrl(item.posterPath, 'w500'),
+              watchUrl:
+                watchState.status === 'matched' ? watchState.url : null,
+            }}
+          />
+
+          <OfflineVideoPlayer
+            item={activeOfflineItem}
+            baseUrl={offlineBaseUrl}
+            onClose={() => setActiveOfflineItem(null)}
+            onProgressSaved={(savedId, positionSec, durationSec) => {
+              setOfflineMatches((prev) =>
+                prev.map((entry) =>
+                  entry.id === savedId
+                    ? {
+                        ...entry,
+                        positionSec,
+                        durationSec: durationSec ?? entry.durationSec,
+                      }
+                    : entry,
+                ),
+              );
+            }}
+          />
+        </>
+      ) : null}
     </div>
   );
 }

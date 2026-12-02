@@ -11,9 +11,10 @@ import {
   type DesktopPlatform,
 } from '../../utils/platform';
 import { shouldOpenQuickSearchShortcut } from '../../utils/quickSearch';
+import { isOfflineSupported } from '../../services/offlineService';
 import { QuickSearchModal } from '../search/QuickSearchModal';
 
-const NAV_ITEMS = [
+const BASE_NAV_ITEMS = [
   { to: '/', label: 'Главная', end: true },
   { to: '/catalog', label: 'Каталог', end: false },
   { to: '/library', label: 'Коллекция', end: false },
@@ -37,6 +38,10 @@ export function Header() {
 
   const tvMode = isTvMode();
   const desktopTauri = isDesktopTauriRuntime();
+  const offlineSupported = isOfflineSupported();
+  const navItems = offlineSupported
+    ? [...BASE_NAV_ITEMS, { to: '/downloads', label: 'Офлайн', end: false }]
+    : BASE_NAV_ITEMS;
   const isHomeRoute = location.pathname === '/';
   const canShowQuickSearch = isHomeRoute && !tvMode && !isAndroidTauri();
   const platform = resolveDesktopPlatform();
@@ -100,7 +105,7 @@ export function Header() {
                 : 'hidden md:flex items-center gap-6'
             }
           >
-            {NAV_ITEMS.map((item) => (
+            {navItems.map((item) => (
               <NavLink
                 key={item.to}
                 to={item.to}

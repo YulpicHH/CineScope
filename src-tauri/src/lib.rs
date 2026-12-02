@@ -1,6 +1,8 @@
 #[cfg(desktop)]
 mod adblock;
 #[cfg(desktop)]
+mod offline;
+#[cfg(desktop)]
 mod trailer_bridge;
 mod tv_pairing;
 
@@ -24,6 +26,11 @@ use tauri::{
 };
 use tauri::{Manager, RunEvent, State};
 use tauri_plugin_http::reqwest;
+#[cfg(desktop)]
+use offline::{
+    OfflineActiveDownload, OfflineDepsInfo, OfflineDownloadRequest, OfflineLibrarySnapshot,
+    OfflineState,
+};
 #[cfg(desktop)]
 use trailer_bridge::TrailerBridgeState;
 use tv_pairing::{
@@ -716,6 +723,7 @@ async fn open_watch_window(
     title: String,
     player_mode: Option<String>,
     player_state: State<'_, PlayerWindowState>,
+    offline_state: State<'_, OfflineState>,
 ) -> Result<(), String> {
     let trimmed_url = url.trim();
     let parsed_url = Url::parse(trimmed_url)
@@ -836,7 +844,7 @@ async fn open_watch_window(
         PLAYER_WINDOW_LABEL,
         WebviewUrl::External(parsed_url),
     )
-    .initialization_script_for_all_frames(adblock::build_player_guard_script());
+    .initialization_script_for_all_frames(offline_state.build_embedded_player_init_script(&app));
 
     // На macOS используем десктопный Safari UA; на Windows оставляем нативный Chromium/Edge WebView2 UA для 4K VP9/AV1
     #[cfg(target_os = "macos")]
@@ -989,6 +997,83 @@ fn poll_tv_pairing_result(
     poll_pairing_session(&pairing_state, session_id)
 }
 
+#[cfg(desktop)]
+#[tauri::command]
+fn open_capture_window(
+    app: tauri::AppHandle,
+    url: String,
+    title: String,
+    offline_state: State<'_, OfflineState>,
+) -> Result<(), String> {
+    offline_state.open_capture_window(&app, &url, &title)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn close_capture_window(app: tauri::AppHandle, offline_state: State<'_, OfflineState>) {
+    offline_state.close_capture_window(&app);
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn check_offline_deps() -> OfflineDepsInfo {
+    offline::check_deps()
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+async fn start_offline_download(
+    app: tauri::AppHandle,
+    payload: OfflineDownloadRequest,
+    http_state: State<'_, HttpClientState>,
+    offline_state: State<'_, OfflineState>,
+) -> Result<OfflineActiveDownload, String> {
+    offline_state
+        .enqueue_download(&app, &http_state.client, payload)
+        .await
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn cancel_offline_download(
+    app: tauri::AppHandle,
+    id: String,
+    offline_state: State<'_, OfflineState>,
+) -> Result<(), String> {
+    offline_state.cancel_download(&app, &id)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn list_offline_items(
+    app: tauri::AppHandle,
+    offline_state: State<'_, OfflineState>,
+) -> Result<OfflineLibrarySnapshot, String> {
+    offline_state.list_items(&app)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn delete_offline_item(
+    app: tauri::AppHandle,
+    id: String,
+    offline_state: State<'_, OfflineState>,
+) -> Result<(), String> {
+    offline_state.delete_item(&app, &id)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn save_offline_progress(
+    app: tauri::AppHandle,
+    id: String,
+    position_sec: f64,
+    duration_sec: Option<f64>,
+    offline_state: State<'_, OfflineState>,
+) -> Result<(), String> {
+    offline_state.save_progress(&app, &id, position_sec, duration_sec)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let client = reqwest::Client::builder()
@@ -1008,6 +1093,7 @@ pub fn run() {
             browser_child: Mutex::new(None),
         })
         .manage(TrailerBridgeState::default())
+        .manage(OfflineState::default())
         .invoke_handler(tauri::generate_handler![
             fetch_kinopoisk_candidates,
             tmdb_api_get,
@@ -1017,7 +1103,15 @@ pub fn run() {
             check_firefox_available,
             start_tv_pairing_server,
             stop_tv_pairing_server,
-            poll_tv_pairing_result
+            poll_tv_pairing_result,
+            open_capture_window,
+            close_capture_window,
+            check_offline_deps,
+            start_offline_download,
+            cancel_offline_download,
+            list_offline_items,
+            delete_offline_item,
+            save_offline_progress
         ]);
 
     #[cfg(not(desktop))]
@@ -1042,6 +1136,9 @@ pub fn run() {
         if let RunEvent::Exit = event {
             if let Some(player_state) = app_handle.try_state::<PlayerWindowState>() {
                 terminate_browser_player(&player_state);
+            }
+            if let Some(offline_state) = app_handle.try_state::<OfflineState>() {
+                offline_state.shutdown(app_handle);
             }
             if let Some(bridge_state) = app_handle.try_state::<TrailerBridgeState>() {
                 bridge_state.stop();

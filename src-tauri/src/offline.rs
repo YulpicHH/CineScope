@@ -1936,9 +1936,8 @@ impl OfflineState {
         let handles_to_kill: Vec<Arc<Mutex<Option<Child>>>> = match self.queue.lock() {
             Ok(mut q) => {
                 q.pending.clear();
-                for id in q.active_ids.iter() {
-                    q.cancelled_ids.insert(id.clone());
-                }
+                let active_ids: Vec<String> = q.active_ids.iter().cloned().collect();
+                q.cancelled_ids.extend(active_ids);
                 q.running_children.values().cloned().collect()
             }
             Err(_) => Vec::new(),

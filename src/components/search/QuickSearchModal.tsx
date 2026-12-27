@@ -1,9 +1,10 @@
+import { personHref, titleHref } from '../../utils/mediaRoutes';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, Loader2, Search, Star, User as UserIcon, X } from 'lucide-react';
 import { useAppMode } from '../../hooks/useAppMode';
 import { useDebounce } from '../../hooks/useDebounce';
-import { quickSearchCatalog } from '../../services/tmdb';
+import { quickSearchCatalog } from '../../services/mediaCatalog';
 import { buildProfileImageProps } from '../../utils/imageUrl';
 import {
   buildQuickSearchEntries,
@@ -20,7 +21,7 @@ interface QuickSearchModalProps {
 
 export function QuickSearchModal({ open, onClose }: QuickSearchModalProps) {
   const navigate = useNavigate();
-  const { isDemoMode } = useAppMode();
+  const { isDemoMode, keysVersion } = useAppMode();
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const [query, setQuery] = useState('');
@@ -115,7 +116,7 @@ export function QuickSearchModal({ open, onClose }: QuickSearchModalProps) {
     return () => {
       controller.abort();
     };
-  }, [open, debouncedQuery, isDemoMode]);
+  }, [open, debouncedQuery, isDemoMode, keysVersion]);
 
   if (!open) return null;
 
@@ -128,15 +129,13 @@ export function QuickSearchModal({ open, onClose }: QuickSearchModalProps) {
   const openEntry = (entry: QuickSearchEntry) => {
     if (entry.kind === 'title') {
       navigateWithHomeScrollSaved(
-        `/title/${entry.item.mediaType}/${entry.item.id}`,
+        titleHref(entry.item),
       );
       return;
     }
     const { person } = entry;
     const href =
-      person.id > 0
-        ? `/catalog?person=${person.id}&personName=${encodeURIComponent(person.name)}`
-        : `/catalog?personName=${encodeURIComponent(person.name)}`;
+      personHref(person);
     navigateWithHomeScrollSaved(href);
   };
 

@@ -32,8 +32,7 @@ export const CATALOG_COUNTRIES: readonly CountryOption[] = [
 ];
 
 /**
- * Языковые коды для фолбэка фильтра по стране при поиске фильмов в TMDB
- * (эндпоинт /search/movie не всегда возвращает origin_country, но возвращает original_language).
+ * Языковые коды для фолбэка фильтра по стране при отсутствии originCountry в локальных данных.
  */
 const COUNTRY_TO_LANGUAGE: Record<string, string> = {
   US: 'en',
@@ -112,8 +111,8 @@ export function getAnimeGenreList(): Genre[] {
   return ANIME_GENRE_GROUPS.map((g) => ({ id: g.id, name: g.name }));
 }
 
-export function getMediaItemKey(item: Pick<MediaItem, 'mediaType' | 'id'>): string {
-  return `${item.mediaType}:${item.id}`;
+export function getMediaItemKey(item: Pick<MediaItem, 'provider' | 'mediaType' | 'id'>): string {
+  return item.provider === 'kinopoisk' ? `kinopoisk:${item.id}` : `${item.mediaType}:${item.id}`;
 }
 
 export function getCountryLabel(code: string): string {
@@ -225,7 +224,7 @@ export function itemMatchesCountry(
 }
 
 /**
- * Формирует параметр with_genres для TMDB /discover/{targetMediaType}.
+ * Формирует строковый запрос жанров с учётом объединённых групп и вкладки «Аниме».
  * Для вкладки «Аниме» всегда гарантирует наличие жанра 16 (Animation) через AND (,),
  * чтобы никогда не подмешивать игровые фильмы и дорамы.
  */
@@ -302,15 +301,16 @@ export function buildCatalogSortComparator(
     if (sortBy === 'release_date.desc') {
       const cmp = b.releaseDate.localeCompare(a.releaseDate);
       if (cmp !== 0) return cmp;
-      return b.popularity - a.popularity;
+      if (b.popularity !== a.popularity) return b.popularity - a.popularity;
+      return b.voteCount - a.voteCount;
     }
-    return b.popularity - a.popularity;
+    if (b.popularity !== a.popularity) return b.popularity - a.popularity;
+    return b.voteCount - a.voteCount;
   };
 }
 
 /**
- * Чередует два потока (например, фильмы и сериалы) при сортировке по популярности,
- * поскольку шкала popularity в TMDB у сериалов систематически выше, чем у фильмов.
+ * Чередует два потока произведений (например, сериалы и мини-сериалы или пары жанров) без дубликатов.
  */
 export function interleaveMediaStreams(
   primary: MediaItem[],

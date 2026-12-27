@@ -1015,7 +1015,7 @@ mod tests {
         assert!(is_blocked_ad_host("vast.videoroll.net"));
 
         assert!(!is_blocked_ad_host("kinokino.vip"));
-        assert!(!is_blocked_ad_host("api.themoviedb.org"));
+        assert!(!is_blocked_ad_host("kinopoiskapiunofficial.tech"));
         assert!(!is_blocked_ad_host("cdn.example-video.net"));
     }
 

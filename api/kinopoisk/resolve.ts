@@ -1,54 +1,16 @@
-const KINOPOISK_API_URL = 'https://kinopoiskapiunofficial.tech/api/v2.2/films';
-const PLACEHOLDER_KINOPOISK_KEY = 'MY_KINOPOISK_API_KEY';
-const UPSTREAM_TIMEOUT_MS = 8000;
+import {
+  fetchLegacyKinopoiskCandidates as fetchKinopoiskCandidates,
+  LegacyKinopoiskUpstreamError as KinopoiskUpstreamError,
+} from '../../server/kinopoiskUpstream.ts';
+import { normalizeKinopoiskApiKey } from '../../src/services/kinopoiskApi/contract.ts';
+import {
+  buildKinokinoUrl,
+  selectBestKinopoiskMatch,
+} from '../../src/utils/kinopoiskMatcher.ts';
+
 const MAX_TITLE_LENGTH = 200;
 const MAX_YEAR_LENGTH = 10;
-const MAX_API_KEY_LENGTH = 128;
 const MAX_BODY_BYTES = 64 * 1024;
-
-type KinokinoMediaType = 'movie' | 'series';
-
-interface KinopoiskApiCandidate {
-  kinopoiskId: number;
-  nameRu?: string | null;
-  nameEn?: string | null;
-  nameOriginal?: string | null;
-  type?: string | null;
-  year?: number | string | null;
-}
-
-interface TmdbMatchQuery {
-  tmdbId: number;
-  mediaType: 'movie' | 'tv';
-  title: string;
-  originalTitle: string;
-  year: string;
-}
-
-type MatchResult =
-  | {
-      status: 'matched';
-      kinopoiskId: number;
-      kinopoiskMediaType: KinokinoMediaType;
-      matchedTitle: string;
-      matchedYear: number | null;
-      score: number;
-    }
-  | {
-      status: 'ambiguous';
-      reason: string;
-    }
-  | {
-      status: 'not_found';
-      reason: string;
-    };
-
-interface ScoredCandidate {
-  candidate: KinopoiskApiCandidate;
-  kinokinoType: KinokinoMediaType;
-  score: number;
-  parsedYear: number | null;
-}
 
 interface VercelRequestLike {
   method?: string;
@@ -65,12 +27,21 @@ interface VercelResponseLike {
   end?: (chunk?: string) => void;
 }
 
+interface KinopoiskResolvePayload {
+  tmdbId?: unknown;
+  mediaType?: unknown;
+  title?: unknown;
+  originalTitle?: unknown;
+  year?: unknown;
+}
+
 function sendJson(
   res: VercelResponseLike,
   statusCode: number,
   payload: unknown,
 ): void {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   if (typeof res.status === 'function' && typeof res.json === 'function') {
     const next = res.status(statusCode);
     if (typeof next.json === 'function') {
@@ -84,218 +55,6 @@ function sendJson(
   res.end?.(JSON.stringify(payload));
 }
 
-function mapKinopoiskTypeToKinokino(
-  kpType: string | null | undefined,
-): KinokinoMediaType | null {
-  if (!kpType) return null;
-  const upper = kpType.toUpperCase();
-  if (upper === 'FILM' || upper === 'VIDEO') {
-    return 'movie';
-  }
-  if (upper === 'TV_SERIES' || upper === 'MINI_SERIES' || upper === 'TV_SHOW') {
-    return 'series';
-  }
-  return null;
-}
-
-function buildKinokinoUrl(
-  kinopoiskId: number,
-  mediaType: KinokinoMediaType,
-): string | null {
-  if (!Number.isInteger(kinopoiskId) || kinopoiskId <= 0) {
-    return null;
-  }
-  if (mediaType !== 'movie' && mediaType !== 'series') {
-    return null;
-  }
-  const pathSegment = mediaType === 'movie' ? 'film' : 'series';
-  return `https://kinokino.vip/${pathSegment}/${kinopoiskId}/`;
-}
-
-function normalizeComparisonTitle(raw: string | null | undefined): string {
-  if (!raw) return '';
-  return raw
-    .toLowerCase()
-    .replace(/ё/g, 'е')
-    .replace(/[«»"'`.,:;!?()[\]{}—–\-/\\]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function parseNumericYear(
-  raw: number | string | null | undefined,
-): number | null {
-  if (typeof raw === 'number' && Number.isFinite(raw)) {
-    return Math.trunc(raw);
-  }
-  if (typeof raw === 'string') {
-    const match = raw.match(/\d{4}/);
-    if (match) return Number(match[0]);
-  }
-  return null;
-}
-
-function scoreCandidate(
-  query: TmdbMatchQuery,
-  candidate: KinopoiskApiCandidate,
-): ScoredCandidate | null {
-  if (!Number.isInteger(candidate.kinopoiskId) || candidate.kinopoiskId <= 0) {
-    return null;
-  }
-
-  const kinokinoType = mapKinopoiskTypeToKinokino(candidate.type);
-  if (!kinokinoType) return null;
-
-  const expectedKinokinoType: KinokinoMediaType =
-    query.mediaType === 'movie' ? 'movie' : 'series';
-  if (kinokinoType !== expectedKinokinoType) {
-    return null;
-  }
-
-  const qTitle = normalizeComparisonTitle(query.title);
-  const qOrig = normalizeComparisonTitle(query.originalTitle);
-
-  const cRu = normalizeComparisonTitle(candidate.nameRu);
-  const cEn = normalizeComparisonTitle(candidate.nameEn);
-  const cOrig = normalizeComparisonTitle(candidate.nameOriginal);
-
-  const candidateNames = [cRu, cEn, cOrig].filter((n) => n.length > 0);
-  if (candidateNames.length === 0) return null;
-
-  let titleScore = 0;
-
-  const exactRuMatch = Boolean(qTitle && cRu && qTitle === cRu);
-  const exactOrigMatch = Boolean(
-    qOrig &&
-      ((cOrig && qOrig === cOrig) ||
-        (cEn && qOrig === cEn) ||
-        (cRu && qOrig === cRu)),
-  );
-  const crossExactMatch = Boolean(
-    qTitle && ((cOrig && qTitle === cOrig) || (cEn && qTitle === cEn)),
-  );
-
-  if (exactRuMatch && exactOrigMatch) {
-    titleScore = 90;
-  } else if (exactRuMatch || exactOrigMatch || crossExactMatch) {
-    titleScore = 60;
-  } else {
-    const queryVariants = [qTitle, qOrig].filter((q) => q.length >= 4);
-    const hasPartial = queryVariants.some((qv) =>
-      candidateNames.some((cn) => cn.includes(qv) || qv.includes(cn)),
-    );
-    if (!hasPartial) {
-      return null;
-    }
-    titleScore = 30;
-  }
-
-  const targetYear = parseNumericYear(query.year);
-  const parsedYear = parseNumericYear(candidate.year);
-  let yearScore = 0;
-
-  if (targetYear !== null && parsedYear !== null) {
-    const diff = Math.abs(targetYear - parsedYear);
-    if (diff === 0) yearScore = 40;
-    else if (diff === 1) yearScore = 20;
-    else if (diff === 2) yearScore = 5;
-    else yearScore = -50;
-  } else if (targetYear !== null && parsedYear === null) {
-    yearScore = 0;
-  }
-
-  return {
-    candidate,
-    kinokinoType,
-    score: titleScore + yearScore,
-    parsedYear,
-  };
-}
-
-function selectBestKinopoiskMatch(
-  query: TmdbMatchQuery,
-  candidates: KinopoiskApiCandidate[],
-): MatchResult {
-  const uniqueById = new Map<number, KinopoiskApiCandidate>();
-  for (const c of candidates) {
-    if (
-      c &&
-      typeof c.kinopoiskId === 'number' &&
-      !uniqueById.has(c.kinopoiskId)
-    ) {
-      uniqueById.set(c.kinopoiskId, c);
-    }
-  }
-
-  const scored: ScoredCandidate[] = [];
-  for (const candidate of uniqueById.values()) {
-    const res = scoreCandidate(query, candidate);
-    if (res && res.score >= 70) {
-      scored.push(res);
-    }
-  }
-
-  if (scored.length === 0) {
-    return {
-      status: 'not_found',
-      reason: 'Подходящее совпадение на Кинопоиске не найдено.',
-    };
-  }
-
-  scored.sort((a, b) => b.score - a.score);
-  const best = scored[0];
-  const second = scored[1];
-
-  if (second && best.score - second.score <= 5) {
-    return {
-      status: 'ambiguous',
-      reason:
-        'Найдено несколько похожих произведений — невозможно однозначно определить источник.',
-    };
-  }
-
-  const matchedTitle =
-    best.candidate.nameRu ||
-    best.candidate.nameOriginal ||
-    best.candidate.nameEn ||
-    query.title;
-
-  return {
-    status: 'matched',
-    kinopoiskId: best.candidate.kinopoiskId,
-    kinopoiskMediaType: best.kinokinoType,
-    matchedTitle,
-    matchedYear: best.parsedYear,
-    score: best.score,
-  };
-}
-
-interface KinopoiskResolvePayload {
-  tmdbId?: unknown;
-  mediaType?: unknown;
-  title?: unknown;
-  originalTitle?: unknown;
-  year?: unknown;
-}
-
-class KinopoiskUpstreamError extends Error {
-  status: number;
-  code: 'INVALID_KEY' | 'RATE_LIMIT' | 'API_UNAVAILABLE';
-  retryable: boolean;
-
-  constructor(
-    status: number,
-    code: 'INVALID_KEY' | 'RATE_LIMIT' | 'API_UNAVAILABLE',
-    message: string,
-    retryable: boolean,
-  ) {
-    super(message);
-    this.status = status;
-    this.code = code;
-    this.retryable = retryable;
-  }
-}
-
 function readSingleHeader(
   headers: Record<string, string | string[] | undefined>,
   name: string,
@@ -305,13 +64,6 @@ function readSingleHeader(
   if (typeof raw === 'string') return raw.trim();
   if (Array.isArray(raw) && typeof raw[0] === 'string') return raw[0].trim();
   return '';
-}
-
-function sanitizeKey(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed === PLACEHOLDER_KINOPOISK_KEY) return '';
-  if (trimmed.length > MAX_API_KEY_LENGTH || /[\s\r\n]/.test(trimmed)) return '';
-  return trimmed;
 }
 
 function parseRequestBody(body: unknown): KinopoiskResolvePayload {
@@ -395,83 +147,6 @@ async function readRequestBody(
   return { payload: parseRequestBody(raw), tooLarge: false };
 }
 
-async function fetchKinopoiskCandidates(
-  keyword: string,
-  typeParam: 'FILM' | 'ALL',
-  apiKey: string,
-): Promise<KinopoiskApiCandidate[]> {
-  const params = new URLSearchParams({
-    keyword,
-    type: typeParam,
-    page: '1',
-  });
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
-
-  try {
-    const response = await fetch(`${KINOPOISK_API_URL}?${params.toString()}`, {
-      method: 'GET',
-      headers: {
-        'X-API-KEY': apiKey,
-        'Content-Type': 'application/json',
-      },
-      signal: controller.signal,
-    });
-
-    if (response.status === 401 || response.status === 403) {
-      throw new KinopoiskUpstreamError(
-        502,
-        'INVALID_KEY',
-        'Ключ Kinopoisk Unofficial API недействителен или отклонён.',
-        false,
-      );
-    }
-
-    if (response.status === 402 || response.status === 429) {
-      throw new KinopoiskUpstreamError(
-        429,
-        'RATE_LIMIT',
-        'Превышен лимит запросов к Kinopoisk Unofficial API. Попробуйте чуть позже.',
-        true,
-      );
-    }
-
-    if (!response.ok) {
-      throw new KinopoiskUpstreamError(
-        502,
-        'API_UNAVAILABLE',
-        'Сервис поиска Kinopoisk временно недоступен.',
-        true,
-      );
-    }
-
-    const data = (await response.json()) as { items?: unknown };
-    if (!Array.isArray(data.items)) {
-      return [];
-    }
-
-    return data.items.filter(
-      (item): item is KinopoiskApiCandidate =>
-        typeof item === 'object' &&
-        item !== null &&
-        typeof (item as KinopoiskApiCandidate).kinopoiskId === 'number',
-    );
-  } catch (error: unknown) {
-    if (error instanceof KinopoiskUpstreamError) {
-      throw error;
-    }
-    throw new KinopoiskUpstreamError(
-      502,
-      'API_UNAVAILABLE',
-      'Не удалось связаться с Kinopoisk Unofficial API. Проверьте соединение или повторите позже.',
-      true,
-    );
-  } finally {
-    clearTimeout(timeoutId);
-  }
-}
-
 export default async function handler(
   req: VercelRequestLike,
   res: VercelResponseLike,
@@ -484,6 +159,16 @@ export default async function handler(
       status: 'error',
       code: 'METHOD_NOT_ALLOWED',
       message: 'Разрешены только POST-запросы.',
+      retryable: false,
+    });
+    return;
+  }
+
+  if (readSingleHeader(req.headers, 'sec-fetch-site') === 'cross-site') {
+    sendJson(res, 400, {
+      status: 'error',
+      code: 'INVALID_REQUEST',
+      message: 'Кросс-сайтовые запросы не поддерживаются.',
       retryable: false,
     });
     return;
@@ -536,14 +221,14 @@ export default async function handler(
     return;
   }
 
-  const headerApiKey = sanitizeKey(
-    readSingleHeader(req.headers, 'x-kinopoisk-api-key'),
+  // Строгая BYOK-политика: серверный KINOPOISK_API_KEY не используется в публичном маршруте.
+  const apiKey = normalizeKinopoiskApiKey(
+    readSingleHeader(req.headers, 'x-kinopoisk-api-key') ||
+      readSingleHeader(req.headers, 'x-api-key'),
   );
-  const envApiKey = sanitizeKey(process.env.KINOPOISK_API_KEY ?? '');
-  const apiKey = headerApiKey || envApiKey;
 
   if (!apiKey) {
-    sendJson(res, 503, {
+    sendJson(res, 401, {
       status: 'error',
       code: 'NOT_CONFIGURED',
       message:

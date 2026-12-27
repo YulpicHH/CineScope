@@ -1,5 +1,7 @@
+import { personHref } from '../utils/mediaRoutes';
+import type { QuickSearchPerson } from '../utils/quickSearch';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { MediaGrid } from '../components/cards/MediaGrid';
 import { RandomPickModal } from '../components/catalog/RandomPickModal';
 import { CatalogFilterBar } from '../components/filters/CatalogFilterBar';
@@ -12,7 +14,8 @@ import {
   fetchCatalogPage,
   fetchRandomCatalogCandidates,
   getGenresList,
-} from '../services/tmdb';
+  usesKinopoisk,
+} from '../services/mediaCatalog';
 import type {
   CatalogFilters,
   CatalogMediaScope,
@@ -84,9 +87,23 @@ function parsePersonId(raw: string | null): number | null {
   return Number.isInteger(num) && num > 0 ? num : null;
 }
 
+function parseYearParam(raw: string | null): string {
+  const digits = (raw ?? '').replace(/\D/g, '').slice(0, 4);
+  if (digits.length !== 4) return '';
+  const year = Number(digits);
+  const maxYear = new Date().getFullYear() + 5;
+  return year >= 1888 && year <= maxYear ? digits : '';
+}
+
+function parseRatingParam(raw: string | null): number {
+  const ratingNum = Number(raw ?? '0');
+  if (!Number.isFinite(ratingNum) || ratingNum <= 0) return 0;
+  return Math.min(10, Math.round(ratingNum * 10) / 10);
+}
+
 function readInitialFilters(searchParams: URLSearchParams): CatalogFilters {
-  const ratingNum = Number(searchParams.get('rating') ?? '0');
-  const personId = parsePersonId(searchParams.get('person'));
+  const kpPerson = parsePersonId(searchParams.get('kpPerson'));
+  const personId = kpPerson ?? parsePersonId(searchParams.get('person'));
   const personName = (searchParams.get('personName') ?? '').trim();
   return {
     mediaType: parseMediaScope(searchParams.get('type')),
@@ -94,11 +111,12 @@ function readInitialFilters(searchParams: URLSearchParams): CatalogFilters {
     moods: parseMoodList(searchParams.get('mood')),
     genreIds: parseGenreList(searchParams.get('genre')),
     country: (searchParams.get('country') ?? '').toUpperCase().slice(0, 2),
-    year: (searchParams.get('year') ?? '').replace(/\D/g, '').slice(0, 4),
-    minRating: Number.isFinite(ratingNum) && ratingNum >= 0 ? ratingNum : 0,
+    year: parseYearParam(searchParams.get('year')),
+    minRating: parseRatingParam(searchParams.get('rating')),
     sortBy: parseSortOption(searchParams.get('sort')),
     hideWatched: searchParams.get('unwatched') === '1',
     personId,
+    personProvider: kpPerson ? 'kinopoisk' : undefined,
     personName: personId || personName ? personName : '',
   };
 }
@@ -108,7 +126,7 @@ function serializeFiltersToParams(next: CatalogFilters): URLSearchParams {
   if (next.mediaType !== 'all') params.set('type', next.mediaType);
   if (next.sortBy !== 'popularity.desc') params.set('sort', next.sortBy);
   if (next.personId && next.personId > 0) {
-    params.set('person', String(next.personId));
+    params.set(next.personProvider === 'kinopoisk' ? 'kpPerson' : 'person', String(next.personId));
   }
   if (next.personName && next.personName.trim()) {
     params.set('personName', next.personName.trim());
@@ -167,6 +185,8 @@ export function CatalogPage() {
   );
   const [loading, setLoading] = useState(() => !initialSnapshot);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [people, setPeople] = useState<QuickSearchPerson[]>(initialSnapshot?.people ?? []);
+  const [notice, setNotice] = useState<string | undefined>(initialSnapshot?.notice);
   const [error, setError] = useState<string | null>(null);
 
   const activeCacheKey = useMemo(
@@ -219,7 +239,7 @@ export function CatalogPage() {
   const randomAbortRef = useRef<AbortController | null>(null);
 
   const watchedKeys = useMemo(
-    () => new Set(watchedItems.map((i) => `${i.mediaType}:${i.id}`)),
+    () => new Set(watchedItems.map(getMediaItemKey)),
     [watchedItems],
   );
 
@@ -240,6 +260,9 @@ export function CatalogPage() {
       setPage(cached.page);
       setTotalPages(cached.totalPages);
       setTotalResults(cached.totalResults ?? cached.items.length);
+      setNotice(cached.notice);
+      setPeople(cached.people ?? []);
+      setLoadingMore(false);
       setLoading(false);
       setError(null);
       pendingRestoreRef.current = {
@@ -276,6 +299,7 @@ export function CatalogPage() {
   }, [
     filters.mediaType,
     filters.personId,
+    filters.personProvider,
     filters.personName,
     filters.moods,
     filters.genreIds,
@@ -296,16 +320,31 @@ export function CatalogPage() {
     };
   }, []);
 
+  const requestGeneration = useRef(0);
   const loadPage = useCallback(
     async (targetPage: number, append: boolean, signal?: AbortSignal) => {
+      const request = ++requestGeneration.current;
       if (append) setLoadingMore(true);
-      else setLoading(true);
+      else {
+        setLoading(true);
+        setLoadingMore(false);
+      }
       setError(null);
 
       try {
         const result = await fetchCatalogPage(
           {
-            ...filters,
+            mediaType: filters.mediaType,
+            personId: filters.personId,
+            personProvider: filters.personProvider,
+            personName: filters.personName,
+            moods: filters.moods,
+            genreIds: filters.genreIds,
+            country: filters.country,
+            year: filters.year,
+            minRating: filters.minRating,
+            sortBy: filters.sortBy,
+            hideWatched: false,
             query: debouncedQuery,
           },
           targetPage,
@@ -313,7 +352,7 @@ export function CatalogPage() {
           signal,
         );
 
-        if (signal?.aborted) return;
+        if (signal?.aborted || request !== requestGeneration.current) return;
 
         setItems((prev) => {
           if (!append) return result.items;
@@ -324,18 +363,20 @@ export function CatalogPage() {
         setPage(result.page);
         setTotalPages(result.totalPages);
         setTotalResults(result.totalResults);
+        setNotice(result.notice);
+        if (!append) setPeople(result.people ?? []);
       } catch (err: unknown) {
         if (err instanceof DOMException && err.name === 'AbortError') {
           return;
         }
-        if (signal?.aborted) return;
+        if (signal?.aborted || request !== requestGeneration.current) return;
         setError(
           err instanceof Error
             ? err.message
             : 'Ошибка при загрузке каталога.',
         );
       } finally {
-        if (!signal?.aborted) {
+        if (!signal?.aborted && request === requestGeneration.current) {
           setLoading(false);
           setLoadingMore(false);
         }
@@ -344,6 +385,7 @@ export function CatalogPage() {
     [
       filters.mediaType,
       filters.personId,
+      filters.personProvider,
       filters.personName,
       filters.moods,
       filters.genreIds,
@@ -353,7 +395,6 @@ export function CatalogPage() {
       filters.sortBy,
       debouncedQuery,
       isDemoMode,
-      keysVersion,
     ],
   );
 
@@ -366,6 +407,7 @@ export function CatalogPage() {
     void loadPage(1, false, controller.signal);
     return () => {
       controller.abort();
+      requestGeneration.current += 1;
     };
   }, [loadPage, activeCacheKey]);
 
@@ -398,6 +440,8 @@ export function CatalogPage() {
       page,
       totalPages,
       totalResults,
+      notice,
+      people,
       scrollY: latestScrollYRef.current,
       focusedItemKey: lastFocusedItemKeyRef.current,
     });
@@ -412,6 +456,8 @@ export function CatalogPage() {
     page,
     totalPages,
     totalResults,
+    notice,
+    people,
   ]);
 
   // Мгновенно восстанавливаем позицию прокрутки и фокус на фильме при возврате со страницы тайтла
@@ -511,6 +557,7 @@ export function CatalogPage() {
       sortBy: 'popularity.desc',
       hideWatched: false,
       personId: null,
+      personProvider: undefined,
       personName: '',
     };
     handleFiltersChange(resetFilters);
@@ -545,7 +592,7 @@ export function CatalogPage() {
 
       let workingPool = currentPool;
 
-      // Если локальный пул исчерпан или пуст, пробуем добрать случайную страницу из TMDB
+      // Если локальный пул исчерпан или пуст, пробуем добрать случайную страницу из каталога Кинопоиска
       if (!hasUnseenInCurrent && !isDemoMode && totalPages > 1) {
         randomAbortRef.current?.abort();
         const controller = new AbortController();
@@ -632,13 +679,14 @@ export function CatalogPage() {
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400">
           {hasActiveActor
-            ? 'Все фильмы и сериалы с участием выбранного актёра. Можно дополнительно фильтровать по формату, жанрам, году и рейтингу.'
+            ? 'Работы выбранного актёра. Можно дополнительно фильтровать по формату, жанрам, году и рейтингу.'
             : 'Единый поиск фильмов и сериалов по названию, актёрам, настроению вечера, стране и рейтингу.'}
         </p>
       </div>
 
       <CatalogFilterBar
         filters={filters}
+        kinopoiskMode={filters.personProvider === 'kinopoisk' || (!filters.personId && usesKinopoisk(isDemoMode))}
         genres={genres}
         hiddenWatchedCount={hiddenWatchedCount}
         watchedTotalCount={watchedItems.length}
@@ -650,6 +698,19 @@ export function CatalogPage() {
         onOpenRandomPick={() => void runRandomPick()}
       />
 
+      {!loading && !error && people.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-slate-500">Фильмографии</span>
+          {people.map((person) => (
+            <Link key={person.id} to={personHref(person)} data-tv-focusable="true"
+              className="rounded-lg border border-slate-300 px-3 py-2 dark:border-white/15">
+              {person.name}
+            </Link>
+          ))}
+        </div>
+      ) : null}
+
+      {!loading && !error && notice ? <p className="text-sm text-slate-500">{notice}</p> : null}
       {loading ? (
         <div className="space-y-6">
           <RowSkeleton count={5} />
@@ -688,8 +749,11 @@ export function CatalogPage() {
       ) : visibleItems.length === 0 ? (
         <EmptyState
           title="Ничего не найдено"
-          description="Попробуйте изменить поисковый запрос, выбрать другое настроение или смягчить фильтры."
-          action={
+          description="Попробуйте загрузить следующую страницу или изменить фильтры."
+          action={page < totalPages ? (
+            <button type="button" disabled={loadingMore} onClick={() => void loadPage(page + 1, true)}
+              className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white">Загрузить ещё</button>
+          ) : (
             <button
               type="button"
               onClick={handleReset}
@@ -697,7 +761,7 @@ export function CatalogPage() {
             >
               Сбросить фильтры
             </button>
-          }
+          )}
         />
       ) : (
         <div

@@ -7,6 +7,14 @@ on:
         description: 'Тег релиза (например, v1.2.0-tv; если пусто — v1.0.0-tv.<номер запуска>)'
         required: false
         default: ''
+      build_mode:
+        description: 'Режим подписи: release (постоянный keystore из Secrets, с публикацией) или test-ephemeral (только тестовый артефакт без релиза)'
+        required: false
+        default: 'release'
+        type: choice
+        options:
+          - release
+          - test-ephemeral
 
 permissions:
   contents: write
@@ -94,12 +102,34 @@ jobs:
             sudo apt-get install -y imagemagick
           fi
 
-      - name: Install npm dependencies
-        run: npm install
+      - name: Verify signing prerequisites before build
+        shell: bash
+        env:
+          BUILD_MODE: ${{ github.event.inputs.build_mode || 'release' }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ "${BUILD_MODE}" == "release" ]]; then
+            if [[ -z "${ANDROID_KEYSTORE_BASE64}" || -z "${ANDROID_KEYSTORE_PASSWORD}" || -z "${ANDROID_KEY_ALIAS}" || -z "${ANDROID_KEY_PASSWORD}" ]]; then
+              echo "::error::Release Android TV build blocked: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD secrets must all be configured to preserve APK upgrade signature compatibility."
+              echo "Если нужна только разовая тестовая сборка (НЕ для обновления поверх установленного приложения), запустите workflow с build_mode=test-ephemeral."
+              exit 1
+            fi
+            echo "Verified persistent Android release keystore secrets are configured."
+          else
+            echo "::warning::Running in test-ephemeral mode. Ephemeral APK CANNOT update over existing installations without uninstalling and losing local user data. GitHub Release publishing is disabled."
+          fi
 
-      - name: Run TypeScript check and unit tests
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Run TypeScript, ESLint and frontend unit tests
         run: |
           npm run lint
+          npm run lint:eslint
           npm test
 
       - name: Ensure Tauri app icons exist
@@ -120,6 +150,11 @@ jobs:
       - name: Patch AndroidManifest.xml & generate 320x180 TV banner
         run: node scripts/prepare-android-tv.mjs
 
+      - name: Verify Rust Android cross-compilation targets
+        run: |
+          cargo check --manifest-path src-tauri/Cargo.toml --target armv7-linux-androideabi
+          cargo check --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android
+
       - name: Build universal ARM release APK (armv7 + aarch64, TV mode, BYOK)
         env:
           VITE_TV_MODE: 'true'
@@ -130,6 +165,7 @@ jobs:
         id: sign
         shell: bash
         env:
+          BUILD_MODE: ${{ github.event.inputs.build_mode || 'release' }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -164,12 +200,12 @@ jobs:
             export KEY_PASS="${ANDROID_KEY_PASSWORD}"
             KEY_ALIAS="${ANDROID_KEY_ALIAS}"
             echo "signing_mode=custom-secret" >> "$GITHUB_OUTPUT"
-          else
-            echo "Repository keystore secrets are not set — generating valid CI release keystore via keytool."
+          elif [[ "${BUILD_MODE}" == "test-ephemeral" ]]; then
+            echo "Generating ephemeral test-only keystore (GitHub Release publication is disabled)."
             GEN_PASS="$(openssl rand -hex 16)"
             export KS_PASS="${GEN_PASS}"
             export KEY_PASS="${GEN_PASS}"
-            KEY_ALIAS="cinescope-tv"
+            KEY_ALIAS="cinescope-tv-test"
             keytool -genkeypair -v \
               -keystore "${KEYSTORE_PATH}" \
               -storetype PKCS12 \
@@ -179,9 +215,12 @@ jobs:
               -alias "${KEY_ALIAS}" \
               -storepass "${KS_PASS}" \
               -keypass "${KEY_PASS}" \
-              -dname "CN=CineScope, OU=SmartTV, O=CineScope, L=Moscow, S=Moscow, C=RU"
+              -dname "CN=CineScope Test, OU=SmartTV, O=CineScope, L=Moscow, S=Moscow, C=RU"
             chmod 600 "${KEYSTORE_PATH}"
-            echo "signing_mode=ephemeral-ci" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=ephemeral-test" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Missing persistent Android keystore secrets for release build."
+            exit 1
           fi
 
           mkdir -p release-assets
@@ -206,11 +245,12 @@ jobs:
       - name: Upload signed APK as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: cinescope-sberbox-tv-apk
+          name: ${{ steps.sign.outputs.signing_mode == 'custom-secret' && 'cinescope-sberbox-tv-apk' || 'cinescope-sberbox-tv-test-apk' }}
           path: release-assets/CineScope-sberbox-tv.apk
           if-no-files-found: error
 
       - name: Publish GitHub Release
+        if: steps.sign.outputs.signing_mode == 'custom-secret' && (github.event.inputs.build_mode || 'release') == 'release'
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -225,7 +265,7 @@ jobs:
 
             - **Файл:** `CineScope-sberbox-tv.apk` (универсальный подписанный ARM-пакет: `armeabi-v7a` + `arm64-v8a`).
             - **Управление:** полная поддержка пульта (D-Pad: стрелки, «ОК» / Enter, «Назад»), крупная рамка фокуса для 10-foot UI и безопасные отступы от краёв экрана (overscan).
-            - **BYOK:** личные API-ключи не вшиты в APK — при первом запуске введите свой ключ **TMDB API (v3)** и при желании **Kinopoisk Unofficial API** (удобно вводить со смартфона через приложение «Салют»).
+            - **BYOK:** личные API-ключи не вшиты в APK — при первом запуске введите свой ключ **Kinopoisk Unofficial API** (удобно вводить со смартфона через приложение «Салют»).
             - **Просмотр:** кнопка **«Смотреть»** открывает плеер во встроенном системном браузере приставки с поддержкой пульта и полноэкранного режима.
 
             ### Установка на SberBox

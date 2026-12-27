@@ -90,12 +90,15 @@ jobs:
           workspaces: 'src-tauri -> target'
 
       - name: Install frontend dependencies
-        run: npm install
+        run: npm ci
 
-      - name: Run frontend checks & unit tests
+      - name: Run frontend and Rust checks & tests
         run: |
           npm run lint
+          npm run lint:eslint
           npm test
+          cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+          cargo test --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Ensure Windows app icon exists
         shell: pwsh
@@ -155,7 +158,15 @@ jobs:
           workspaces: 'src-tauri -> target'
 
       - name: Install frontend dependencies
-        run: npm install
+        run: npm ci
+
+      - name: Run frontend and Rust checks & tests
+        run: |
+          npm run lint
+          npm run lint:eslint
+          npm test
+          cargo check --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin
+          cargo test --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Ensure macOS app icons exist
         run: |
@@ -239,4 +250,4 @@ jobs:
             ---
 
             ### Настройка API-ключей
-            При первом запуске введите собственный ключ **TMDB API (v3)** (и при желании **Kinopoisk Unofficial API**) или попробуйте приложение в демо-режиме. Все ключи, коллекция и история просмотров хранятся только локально на вашем устройстве.
+            При первом запуске введите собственный ключ **Kinopoisk Unofficial API** или попробуйте приложение в демо-режиме. Все ключи, коллекция и история просмотров хранятся только локально на вашем устройстве.

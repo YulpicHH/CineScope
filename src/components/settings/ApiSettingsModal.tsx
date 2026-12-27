@@ -1,3 +1,9 @@
+import { useLocation, useNavigate } from 'react-router-dom';
+import { KinopoiskError } from '../../services/kinopoiskApi/errors';
+import { kinopoiskApi } from '../../services/kinopoiskApi/client';
+import { isSessionOnlyKinopoiskKey } from '../../services/apiKeys';
+import { isOfflineSupported } from '../../services/offlineService';
+import { useLibrary } from '../../hooks/useLibrary';
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react';
 import {
   AlertCircle,
@@ -6,7 +12,10 @@ import {
   Eye,
   EyeOff,
   Film,
+  HardDrive,
+  History,
   KeyRound,
+  Library,
   Loader2,
   Play,
   Share,
@@ -17,7 +26,6 @@ import {
 } from 'lucide-react';
 import { useAppMode } from '../../hooks/useAppMode';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
-import { validateTmdbApiKey } from '../../services/apiKeys';
 import { hasInternalWhitespace } from '../../utils/apiKeysRules';
 import {
   isTauriRuntime,
@@ -25,23 +33,23 @@ import {
   openExternalUrl,
 } from '../../utils/platform';
 import {
-  mergeReceivedPairingKeys,
   normalizePairingPayload,
   type TvPairingPayload,
 } from '../../services/tvPairing';
 import { TvQrPairingPanel } from './TvQrPairingPanel';
 
-const TMDB_API_SETTINGS_URL = 'https://www.themoviedb.org/settings/api';
+function temporaryKinopoiskError(error: unknown): boolean {
+  return error instanceof KinopoiskError &&
+    ['network', 'timeout', 'server_error', 'rate_limited', 'quota_exhausted'].includes(error.code);
+}
+
 const KINOPOISK_API_URL = 'https://kinopoiskapiunofficial.tech';
 
 export function ApiSettingsModal() {
   const {
     hasApiKey,
     hasUserKeys,
-    tmdbKeySource,
-    userTmdbApiKey,
     userKinopoiskApiKey,
-    isDemoMode,
     needsSetup,
     settingsModalOpen,
     closeSettingsModal,
@@ -50,19 +58,24 @@ export function ApiSettingsModal() {
     enterDemoMode,
   } = useAppMode();
 
-  const isOpen = needsSetup || settingsModalOpen;
-  const isFirstRun = needsSetup && !settingsModalOpen;
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const { items: libraryItems } = useLibrary();
+  const localRoute = /^\/(?:library|history|downloads|profile)(?:\/|$)/.test(pathname) ||
+    /^\/title\/(?:movie|tv|kinopoisk)\//.test(pathname);
+  const isFirstRun = needsSetup && !settingsModalOpen && !localRoute;
+  const isOpen = isFirstRun || settingsModalOpen;
 
-  const [tmdbInput, setTmdbInput] = useState(userTmdbApiKey);
   const [kinopoiskInput, setKinopoiskInput] = useState(userKinopoiskApiKey);
-  const [showTmdbKey, setShowTmdbKey] = useState(false);
   const [showKpKey, setShowKpKey] = useState(false);
+  const [rememberOnDevice, setRememberOnDevice] = useState(() => !isSessionOnlyKinopoiskKey());
   const [validating, setValidating] = useState(false);
   const [canSaveOffline, setCanSaveOffline] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const prevOpenRef = useRef(false);
   const isAnyTauri = isTauriRuntime();
+  const offlineSupported = isOfflineSupported();
   const tvMode = isTvMode();
   const { isIOSSafari, canPromptInstall, triggerInstall } = usePWAInstall();
 
@@ -70,15 +83,14 @@ export function ApiSettingsModal() {
     const wasOpen = prevOpenRef.current;
     prevOpenRef.current = isOpen;
     if (isOpen && !wasOpen) {
-      setTmdbInput(userTmdbApiKey);
       setKinopoiskInput(userKinopoiskApiKey);
-      setShowTmdbKey(false);
       setShowKpKey(false);
+      setRememberOnDevice(!isSessionOnlyKinopoiskKey());
       setCanSaveOffline(false);
       setErrorMessage(null);
       setInfoMessage(null);
     }
-  }, [isOpen, userTmdbApiKey, userKinopoiskApiKey]);
+  }, [isOpen, userKinopoiskApiKey]);
 
   useEffect(() => {
     if (!isOpen || isFirstRun) return;
@@ -103,166 +115,60 @@ export function ApiSettingsModal() {
     }
   };
 
-  const handleSubmit = async (event: FormEvent) => {
-    event.preventDefault();
+  const applyKinopoiskKey = async (raw: string) => {
     if (validating) return;
-
+    const key = raw.trim();
     setErrorMessage(null);
     setInfoMessage(null);
     setCanSaveOffline(false);
-
-    const trimmedTmdb = tmdbInput.trim();
-    const trimmedKp = kinopoiskInput.trim();
-
-    if (trimmedKp && hasInternalWhitespace(trimmedKp)) {
-      setErrorMessage(
-        'Ключ Kinopoisk содержит пробелы или переносы строк. Проверьте, что он скопирован полностью без лишних символов.',
-      );
+    if (!key || hasInternalWhitespace(key)) {
+      setErrorMessage('Введите ключ Kinopoisk без пробелов или включите демо-режим.');
       return;
     }
-
-    if (trimmedTmdb) {
-      setValidating(true);
-      try {
-        const result = await validateTmdbApiKey(trimmedTmdb);
-        if (!result.ok) {
-          setErrorMessage(result.message);
-          if (
-            result.reason === 'network' ||
-            result.reason === 'rate_limit' ||
-            result.reason === 'server'
-          ) {
-            setCanSaveOffline(true);
-          }
-          return;
-        }
-        saveApiKeys({
-          tmdbApiKey: trimmedTmdb,
-          kinopoiskApiKey: trimmedKp,
-        });
-      } finally {
-        setValidating(false);
-      }
-      return;
+    setValidating(true);
+    try {
+      await kinopoiskApi.validateKey(key);
+      saveApiKeys({ tmdbApiKey: '', kinopoiskApiKey: key }, { persist: isAnyTauri || rememberOnDevice });
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Не удалось проверить ключ Кинопоиска.');
+      setCanSaveOffline(temporaryKinopoiskError(error));
+    } finally {
+      setValidating(false);
     }
+  };
 
-    // Если поле TMDB пустое: разрешаем сохранить только ключ Kinopoisk, если уже есть env-ключ или активен демо-режим
-    if (tmdbKeySource === 'env' || (!isFirstRun && isDemoMode)) {
-      saveApiKeys({
-        tmdbApiKey: '',
-        kinopoiskApiKey: trimmedKp,
-      });
-      return;
-    }
-
-    setErrorMessage(
-      'Введите ключ TMDB API (v3) или нажмите «Продолжить в демо-режиме».',
-    );
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    void applyKinopoiskKey(kinopoiskInput);
   };
 
   const handleSaveWithoutNetworkCheck = () => {
-    if (validating) return;
-    const trimmedTmdb = tmdbInput.trim();
-    const trimmedKp = kinopoiskInput.trim();
-    if (!trimmedTmdb && !trimmedKp) return;
-    if (
-      (trimmedTmdb && hasInternalWhitespace(trimmedTmdb)) ||
-      (trimmedKp && hasInternalWhitespace(trimmedKp))
-    ) {
-      setErrorMessage(
-        'Ключ содержит пробелы или переносы строк. Проверьте, что он скопирован полностью без лишних символов.',
-      );
-      return;
+    const key = kinopoiskInput.trim();
+    if (!validating && key && !hasInternalWhitespace(key)) {
+      saveApiKeys({ tmdbApiKey: '', kinopoiskApiKey: key }, { persist: isAnyTauri || rememberOnDevice });
     }
-    setCanSaveOffline(false);
-    setErrorMessage(null);
-    saveApiKeys({
-      tmdbApiKey: trimmedTmdb,
-      kinopoiskApiKey: trimmedKp,
-    });
   };
 
-  const handleQrKeysReceived = async (rawPayload: TvPairingPayload) => {
+  const handleOpenLocalSection = (targetPath: string) => {
+    closeSettingsModal();
+    navigate(targetPath);
+  };
+
+  const handleQrKeysReceived = (payload: TvPairingPayload) => {
     if (validating) return;
-
-    const normalized = normalizePairingPayload(rawPayload);
-    if (!normalized.ok) {
-      setErrorMessage(normalized.message);
+    const normalized = normalizePairingPayload(payload);
+    if (!normalized.ok || !normalized.payload.kinopoiskApiKey) {
+      setErrorMessage('Передайте ключ Kinopoisk с телефона.');
       return;
     }
-
-    const merged = mergeReceivedPairingKeys(normalized.payload, {
-      tmdbApiKey: tmdbInput,
-      kinopoiskApiKey: kinopoiskInput,
-    });
-
-    setTmdbInput(merged.tmdbApiKey);
-    setKinopoiskInput(merged.kinopoiskApiKey);
-    setErrorMessage(null);
-    setCanSaveOffline(false);
-    setInfoMessage('Ключи получены с телефона — проверяем и сохраняем...');
-
-    if (merged.tmdbApiKey) {
-      setValidating(true);
-      try {
-        const result = await validateTmdbApiKey(merged.tmdbApiKey);
-        if (!result.ok) {
-          if (result.reason === 'invalid_key' || result.reason === 'invalid_format') {
-            setInfoMessage(null);
-            setErrorMessage(result.message);
-            return;
-          }
-
-          // При временной недоступности TMDB (например, VPN ещё не включён) сразу сохраняем оба ключа локально,
-          // чтобы они не потерялись при закрытии окна настроек
-          saveApiKeys(
-            {
-              tmdbApiKey: merged.tmdbApiKey,
-              kinopoiskApiKey: merged.kinopoiskApiKey,
-            },
-            { keepOpen: true },
-          );
-          setErrorMessage(null);
-          setInfoMessage(
-            'Ключи получены с телефона и сохранены на устройстве, но сейчас нет связи с TMDB. Включите интернет или VPN — каталог заработает сразу.',
-          );
-          return;
-        }
-        saveApiKeys({
-          tmdbApiKey: merged.tmdbApiKey,
-          kinopoiskApiKey: merged.kinopoiskApiKey,
-        });
-      } finally {
-        setValidating(false);
-      }
-      return;
-    }
-
-    if (tmdbKeySource === 'env' || (!isFirstRun && isDemoMode)) {
-      saveApiKeys({
-        tmdbApiKey: '',
-        kinopoiskApiKey: merged.kinopoiskApiKey,
-      });
-      return;
-    }
-
-    // Сохраняем полученный ключ Kinopoisk локально, чтобы не потерять его
-    saveApiKeys(
-      {
-        tmdbApiKey: '',
-        kinopoiskApiKey: merged.kinopoiskApiKey,
-      },
-      { keepOpen: true },
-    );
-    setInfoMessage(
-      'Ключ Kinopoisk сохранён. Добавьте также ключ TMDB API (v3) для полного каталога.',
-    );
+    const key = normalized.payload.kinopoiskApiKey;
+    setKinopoiskInput(key);
+    void applyKinopoiskKey(key);
   };
 
   const handleClearKeys = () => {
     if (validating) return;
     clearApiKeys();
-    setTmdbInput('');
     setKinopoiskInput('');
     setErrorMessage(null);
     setInfoMessage('Сохранённые пользовательские ключи удалены с этого устройства.');
@@ -303,12 +209,12 @@ export function ApiSettingsModal() {
               id="api-settings-modal-title"
               className="font-display text-xl font-bold tracking-tight text-white"
             >
-              {isFirstRun ? 'Подключение API-ключей' : 'Настройки API-ключей'}
+              {isFirstRun ? 'Подключение Kinopoisk API' : 'Настройки ключа Kinopoisk'}
             </h2>
             <p className="text-sm text-slate-400">
               {isFirstRun
-                ? 'Укажите собственные ключи для доступа к живому каталогу или начните с демо-режима.'
-                : 'Обновите или очистите ключи — изменения применятся сразу без перезапуска.'}
+                ? 'Укажите собственный ключ Kinopoisk Unofficial API для живого каталога, откройте локальную коллекцию или начните с демо-режима.'
+                : 'Обновите или очистите ключ Kinopoisk — изменения применятся сразу без перезапуска.'}
             </p>
           </div>
 
@@ -329,69 +235,6 @@ export function ApiSettingsModal() {
 
         <div className={tvMode ? 'grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_310px]' : ''}>
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-5 px-6 py-5">
-          {/* Поле TMDB API Key (v3) */}
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <label
-                htmlFor="tmdb-api-key-input"
-                className="text-sm font-semibold text-white"
-              >
-                TMDB API Key (v3)
-              </label>
-              <a
-                href={TMDB_API_SETTINGS_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(e) => handleExternalLinkClick(e, TMDB_API_SETTINGS_URL)}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-medium text-blue-400 transition-colors hover:text-blue-300"
-              >
-                <span>Получить ключ</span>
-                <ExternalLink className="h-3 w-3" aria-hidden="true" />
-              </a>
-            </div>
-
-            <div className="relative">
-              <input
-                id="tmdb-api-key-input"
-                data-testid="tmdb-api-key-input"
-                data-tv-autofocus="true"
-                type={showTmdbKey ? 'text' : 'password'}
-                value={tmdbInput}
-                onChange={(e) => {
-                  setTmdbInput(e.target.value);
-                  if (errorMessage) setErrorMessage(null);
-                  if (canSaveOffline) setCanSaveOffline(false);
-                }}
-                placeholder="Например, 32-символьный API Key (v3 auth)"
-                autoComplete="off"
-                spellCheck={false}
-                disabled={validating}
-                className="w-full rounded-xl border border-white/12 bg-[#090B10] py-2.5 pl-3.5 pr-11 font-mono text-base text-white placeholder:font-sans placeholder:text-slate-500 focus:border-blue-500 focus:outline-none disabled:opacity-60 sm:text-sm"
-              />
-              <button
-                type="button"
-                onClick={() => setShowTmdbKey((v) => !v)}
-                aria-label={showTmdbKey ? 'Скрыть ключ TMDB' : 'Показать ключ TMDB'}
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-white/10 hover:text-white"
-              >
-                {showTmdbKey ? (
-                  <EyeOff className="h-4 w-4" aria-hidden="true" />
-                ) : (
-                  <Eye className="h-4 w-4" aria-hidden="true" />
-                )}
-              </button>
-            </div>
-
-            <p className="text-xs text-slate-400">
-              Нужен для каталога, поиска, постеров и трейлеров.
-              {tmdbKeySource === 'env' && !userTmdbApiKey ? (
-                <span className="ml-1 text-emerald-400">
-                  Активен локальный ключ из окружения разработки.
-                </span>
-              ) : null}
-            </p>
-          </div>
-
           {/* Поле Kinopoisk Unofficial API Key */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -400,7 +243,7 @@ export function ApiSettingsModal() {
                 className="text-sm font-semibold text-white"
               >
                 Kinopoisk Unofficial API Key{' '}
-                <span className="font-normal text-slate-400">(опционально)</span>
+                <span className="font-normal text-slate-400">(основной каталог)</span>
               </label>
               <a
                 href={KINOPOISK_API_URL}
@@ -418,13 +261,14 @@ export function ApiSettingsModal() {
               <input
                 id="kinopoisk-api-key-input"
                 data-testid="kinopoisk-api-key-input"
+                data-tv-autofocus="true"
                 type={showKpKey ? 'text' : 'password'}
                 value={kinopoiskInput}
                 onChange={(e) => {
                   setKinopoiskInput(e.target.value);
                   if (errorMessage) setErrorMessage(null);
                 }}
-                placeholder="UUID-ключ для кнопки «Смотреть»"
+                placeholder="Вставьте UUID-ключ Kinopoisk Unofficial API"
                 autoComplete="off"
                 spellCheck={false}
                 disabled={validating}
@@ -447,8 +291,22 @@ export function ApiSettingsModal() {
             </div>
 
             <p className="text-xs text-slate-400">
-              Используется для автоматического поиска ссылки на просмотр. Можно добавить позже.
+              Основной ключ для каталога, поиска, карточек фильмов, фильмографий и кнопки «Смотреть».
             </p>
+
+            {!isAnyTauri ? (
+              <label className="flex cursor-pointer items-center gap-2 pt-1 text-xs text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={rememberOnDevice}
+                  onChange={(e) => setRememberOnDevice(e.target.checked)}
+                  disabled={validating}
+                  data-testid="remember-api-key-checkbox"
+                  className="h-3.5 w-3.5 rounded border-white/20 bg-[#090B10] text-blue-600 focus:ring-blue-500"
+                />
+                <span>Запомнить ключ в этом браузере (иначе — только на текущую сессию вкладки)</span>
+              </label>
+            ) : null}
           </div>
 
           {errorMessage ? (
@@ -583,10 +441,59 @@ export function ApiSettingsModal() {
             </div>
           ) : null}
 
+          {isFirstRun || !hasApiKey ? (
+            <div
+              data-testid="local-data-shortcuts"
+              className="space-y-2 rounded-xl border border-white/[0.08] bg-[#090B10]/80 px-3.5 py-3"
+            >
+              <p className="text-xs font-medium text-slate-300">
+                Открыть локальные данные без ключа и интернета:
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={validating}
+                  data-testid="open-local-library-button"
+                  onClick={() => handleOpenLocalSection('/library')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.12] disabled:opacity-50"
+                >
+                  <Library className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    Моя коллекция{libraryItems.length > 0 ? ` (${libraryItems.length})` : ''}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={validating}
+                  data-testid="open-local-history-button"
+                  onClick={() => handleOpenLocalSection('/history')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.12] disabled:opacity-50"
+                >
+                  <History className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>История</span>
+                </button>
+                {offlineSupported ? (
+                  <button
+                    type="button"
+                    disabled={validating}
+                    data-testid="open-local-downloads-button"
+                    onClick={() => handleOpenLocalSection('/downloads')}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.12] disabled:opacity-50"
+                  >
+                    <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Офлайн-видео</span>
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
           <div className="flex items-center gap-2 border-t border-white/[0.06] pt-3 text-[11px] text-slate-500">
             <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
             <span>
-              Ключи сохраняются локально на вашем устройстве и используются только для прямых запросов к TMDB и Kinopoisk API.
+              {isAnyTauri || rememberOnDevice
+                ? 'Ключ хранится локально на устройстве и передаётся только в Kinopoisk API.'
+                : 'Ключ хранится только в памяти этой вкладки и очистится после её закрытия.'}
             </span>
           </div>
         </form>

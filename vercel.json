@@ -11,6 +11,15 @@
   ],
   "headers": [
     {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Content-Security-Policy",
+          "value": "img-src 'self' data: blob: https://i.ytimg.com https://kinopoiskapiunofficial.tech https://avatars.mds.yandex.net https://st.kp.yandex.net; connect-src 'self'"
+        }
+      ]
+    },
+    {
       "source": "/sw.js",
       "headers": [
         {

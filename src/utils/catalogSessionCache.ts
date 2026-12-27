@@ -1,3 +1,4 @@
+import type { QuickSearchPerson } from './quickSearch';
 import type { CatalogFilters, MediaItem } from '../types';
 
 export interface CatalogViewSnapshot {
@@ -8,6 +9,8 @@ export interface CatalogViewSnapshot {
   page: number;
   totalPages: number;
   totalResults?: number;
+  notice?: string;
+  people?: QuickSearchPerson[];
   scrollY: number;
   focusedItemKey: string | null;
   savedAt: number;
@@ -34,6 +37,7 @@ export function buildCatalogCacheKey(
     mediaType: filters.mediaType,
     query: filters.query.trim().toLowerCase(),
     personId: filters.personId ?? null,
+    personProvider: filters.personProvider ?? null,
     personName: (filters.personName ?? '').trim().toLowerCase(),
     moods,
     genres,

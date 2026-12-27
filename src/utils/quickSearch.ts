@@ -1,8 +1,10 @@
+import { getMediaItemKey } from './catalogHelpers';
 import type { MediaItem } from '../types';
 import type { DesktopPlatform } from './platform';
 import type { PlayerModeId } from './playerProfile';
 
 export interface QuickSearchPerson {
+  provider?: 'kinopoisk';
   id: number;
   name: string;
   department: string;
@@ -78,7 +80,7 @@ export function buildQuickSearchEntries(
   const seenTitles = new Set<string>();
   const uniqueTitles: MediaItem[] = [];
   for (const item of results.titles) {
-    const key = `${item.mediaType}:${item.id}`;
+    const key = getMediaItemKey(item);
     if (seenTitles.has(key)) continue;
     seenTitles.add(key);
     uniqueTitles.push(item);
@@ -100,14 +102,14 @@ export function buildQuickSearchEntries(
   for (const item of uniqueTitles.slice(0, maxTitles)) {
     entries.push({
       kind: 'title',
-      key: `${item.mediaType}:${item.id}`,
+      key: getMediaItemKey(item),
       item,
     });
   }
   for (const person of uniquePeople.slice(0, maxPeople)) {
     entries.push({
       kind: 'person',
-      key: `person:${person.id}`,
+      key: `person:${person.provider ?? 'legacy'}:${person.id}`,
       person,
     });
   }

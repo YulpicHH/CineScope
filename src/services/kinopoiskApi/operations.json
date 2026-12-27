@@ -1,0 +1,144 @@
+{
+  "filters": {
+    "path": "/api/v2.2/films/filters",
+    "perSecond": 25,
+    "query": {}
+  },
+  "films": {
+    "path": "/api/v2.2/films",
+    "perSecond": 5,
+    "query": {
+      "countries": {"type": "integer", "minimum": 1},
+      "genres": {"type": "integer", "minimum": 1},
+      "order": {"type": "string", "enum": ["RATING", "NUM_VOTE", "YEAR"]},
+      "type": {"type": "string", "enum": ["FILM", "TV_SHOW", "TV_SERIES", "MINI_SERIES", "ALL"]},
+      "ratingFrom": {"type": "number", "minimum": 0, "maximum": 10},
+      "ratingTo": {"type": "number", "minimum": 0, "maximum": 10},
+      "yearFrom": {"type": "integer"},
+      "yearTo": {"type": "integer"},
+      "imdbId": {"type": "string"},
+      "keyword": {"type": "string"},
+      "page": {"type": "integer", "minimum": 1, "maximum": 20}
+    }
+  },
+  "keywordSearch": {
+    "path": "/api/v2.1/films/search-by-keyword",
+    "perSecond": 5,
+    "query": {
+      "keyword": {"type": "string", "required": true},
+      "page": {"type": "integer", "minimum": 1, "maximum": 20}
+    }
+  },
+  "collections": {
+    "path": "/api/v2.2/films/collections",
+    "perSecond": 25,
+    "query": {
+      "type": {"type": "string", "enum": ["TOP_POPULAR_ALL", "TOP_POPULAR_MOVIES", "TOP_250_TV_SHOWS", "TOP_250_MOVIES", "VAMPIRE_THEME", "COMICS_THEME", "CLOSES_RELEASES", "FAMILY", "OSKAR_WINNERS_2021", "LOVE_THEME", "ZOMBIE_THEME", "CATASTROPHE_THEME", "KIDS_ANIMATION_THEME", "POPULAR_SERIES", "TOP_100_GREATEST_MOVIES_XXI", "PROGRAMMERS_THEME"]},
+      "page": {"type": "integer", "minimum": 1, "maximum": 50}
+    }
+  },
+  "premieres": {
+    "path": "/api/v2.2/films/premieres",
+    "perSecond": 5,
+    "query": {
+      "year": {"type": "integer", "required": true},
+      "month": {"type": "string", "enum": ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"], "required": true}
+    }
+  },
+  "film": {
+    "path": "/api/v2.2/films/{id}",
+    "perSecond": 25,
+    "query": {},
+    "id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 17000000,
+      "required": true
+    }
+  },
+  "staff": {
+    "path": "/api/v1/staff",
+    "perSecond": 25,
+    "query": {
+      "filmId": {"type": "integer", "minimum": 1, "maximum": 17000000, "required": true}
+    }
+  },
+  "person": {
+    "path": "/api/v1/staff/{id}",
+    "perSecond": 25,
+    "query": {},
+    "id": {
+      "type": "integer",
+      "minimum": 1,
+      "required": true
+    }
+  },
+  "persons": {
+    "path": "/api/v1/persons",
+    "perSecond": 5,
+    "query": {
+      "name": {"type": "string", "required": true},
+      "page": {"type": "integer", "minimum": 1, "maximum": 2}
+    }
+  },
+  "similars": {
+    "path": "/api/v2.2/films/{id}/similars",
+    "perSecond": 25,
+    "query": {},
+    "id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 17000000,
+      "required": true
+    }
+  },
+  "seasons": {
+    "path": "/api/v2.2/films/{id}/seasons",
+    "perSecond": 25,
+    "query": {},
+    "id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 17000000,
+      "required": true
+    }
+  },
+  "images": {
+    "path": "/api/v2.2/films/{id}/images",
+    "perSecond": 25,
+    "query": {
+      "type": {"type": "string", "enum": ["STILL", "SHOOTING", "POSTER", "FAN_ART", "PROMO", "CONCEPT", "WALLPAPER", "COVER", "SCREENSHOT", "UNKNOWN"]},
+      "page": {"type": "integer", "minimum": 1, "maximum": 20}
+    },
+    "id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 17000000,
+      "required": true
+    }
+  },
+  "videos": {
+    "path": "/api/v2.2/films/{id}/videos",
+    "perSecond": 25,
+    "query": {},
+    "id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 17000000,
+      "required": true
+    }
+  },
+  "externalSources": {
+    "path": "/api/v2.2/films/{id}/external_sources",
+    "perSecond": 25,
+    "query": {
+      "page": {"type": "integer", "minimum": 1}
+    },
+    "id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 17000000,
+      "required": true
+    }
+  }
+}

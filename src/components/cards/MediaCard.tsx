@@ -1,8 +1,10 @@
+import { titleHref } from '../../utils/mediaRoutes';
 import { memo } from 'react';
 import { Link } from 'react-router-dom';
 import { Bookmark, Check, Heart, Star, Trash2 } from 'lucide-react';
 import { useLibrary } from '../../hooks/useLibrary';
 import type { MediaItem } from '../../types';
+import { getMediaItemKey } from '../../utils/catalogHelpers';
 import { isTvMode } from '../../utils/platform';
 import { PosterArtwork } from '../ui/PosterArtwork';
 
@@ -26,15 +28,15 @@ export const MediaCard = memo(function MediaCard({
   onSelect,
 }: MediaCardProps) {
   const { getEntry, toggleWatchlist, toggleFavorite } = useLibrary();
-  const entry = getEntry(item.id, item.mediaType);
+  const entry = getEntry(item.id, item.mediaType, item.provider);
   const tvMode = isTvMode();
-  const mediaKey = `${item.mediaType}:${item.id}`;
+  const mediaKey = getMediaItemKey(item);
 
   const isWatchlist = entry?.status === 'watchlist';
   const isWatched = entry?.status === 'watched';
   const isFavorite = Boolean(entry?.isFavorite);
 
-  const primaryGenre = item.genres[0]?.name;
+  const primaryGenre = item.genreLabels?.[0] ?? item.genres[0]?.name;
   const ratingText =
     item.voteAverage > 0
       ? item.isDemoData
@@ -50,7 +52,7 @@ export const MediaCard = memo(function MediaCard({
     >
       <div className="relative aspect-[2/3] w-full rounded-xl">
         <Link
-          to={`/title/${item.mediaType}/${item.id}`}
+          to={titleHref(item)}
           data-tv-focusable="true"
           data-media-key={mediaKey}
           data-tv-autofocus={tvAutoFocus ? 'true' : undefined}
@@ -149,7 +151,7 @@ export const MediaCard = memo(function MediaCard({
 
       <div className="mt-2.5 flex flex-col gap-1">
         <Link
-          to={`/title/${item.mediaType}/${item.id}`}
+          to={titleHref(item)}
           tabIndex={tvMode ? -1 : undefined}
           onClick={() => onSelect?.(item)}
           className="font-display line-clamp-1 text-sm font-semibold text-slate-900 transition-colors hover:text-blue-600 focus-visible:outline-2 focus-visible:outline-blue-500 dark:text-slate-100 dark:hover:text-blue-400"

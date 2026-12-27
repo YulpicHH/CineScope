@@ -96,10 +96,10 @@ export function resolveEffectiveKey(
 }
 
 export function resolveAppModeState(params: {
-  effectiveTmdbKey: string;
+  effectiveKinopoiskKey?: string;
   demoChosen: boolean;
 }): AppModeState {
-  const hasApiKey = params.effectiveTmdbKey.trim().length > 0;
+  const hasApiKey = Boolean(params.effectiveKinopoiskKey?.trim());
   return {
     hasApiKey,
     isDemoMode: !hasApiKey && params.demoChosen,

@@ -1,3 +1,5 @@
+import { getMediaItemKey } from '../utils/catalogHelpers';
+import { titleHref } from '../utils/mediaRoutes';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -26,6 +28,8 @@ function libraryItemToMediaItem(item: LibraryItem): MediaItem {
   if (item.mediaType === 'movie') {
     return {
       id: item.id,
+      provider: item.provider,
+      genreLabels: item.genreLabels,
       mediaType: 'movie',
       title: item.title,
       originalTitle: item.originalTitle,
@@ -46,6 +50,8 @@ function libraryItemToMediaItem(item: LibraryItem): MediaItem {
   }
   return {
     id: item.id,
+      provider: item.provider,
+      genreLabels: item.genreLabels,
     mediaType: 'tv',
     title: item.title,
     originalTitle: item.originalTitle,
@@ -380,12 +386,12 @@ export function LibraryPage() {
             const mediaItem = libraryItemToMediaItem(entry);
             return (
               <div
-                key={`${entry.mediaType}:${entry.id}`}
+                key={getMediaItemKey(entry)}
                 className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between"
               >
                 <div className="flex items-center gap-4 min-w-0">
                   <Link
-                    to={`/title/${entry.mediaType}/${entry.id}`}
+                    to={titleHref(entry)}
                     onClick={persistBeforeLeave}
                     className="h-20 w-14 shrink-0 overflow-hidden rounded-lg border border-slate-200 dark:border-white/10"
                   >
@@ -399,7 +405,7 @@ export function LibraryPage() {
                   </Link>
                   <div className="min-w-0 space-y-1">
                     <Link
-                      to={`/title/${entry.mediaType}/${entry.id}`}
+                      to={titleHref(entry)}
                       onClick={persistBeforeLeave}
                       className="font-display block truncate text-base font-semibold text-slate-950 hover:text-blue-600 dark:text-white dark:hover:text-blue-400"
                     >

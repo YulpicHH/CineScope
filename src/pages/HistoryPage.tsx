@@ -1,3 +1,5 @@
+import { getMediaItemKey } from '../utils/catalogHelpers';
+import { titleHref } from '../utils/mediaRoutes';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Clock, Star, Trash2 } from 'lucide-react';
@@ -135,12 +137,12 @@ export function HistoryPage() {
         >
           {timeline.map((item) => (
             <div
-              key={`${item.mediaType}:${item.id}`}
+              key={getMediaItemKey(item)}
               className="flex items-center justify-between gap-4 p-4 transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.02]"
             >
               <div className="flex items-center gap-4 min-w-0">
                 <Link
-                  to={`/title/${item.mediaType}/${item.id}`}
+                  to={titleHref(item)}
                   onClick={persistBeforeLeave}
                   className="h-20 w-14 shrink-0 overflow-hidden rounded-lg border border-slate-200 dark:border-white/10"
                 >
@@ -158,7 +160,7 @@ export function HistoryPage() {
                     {formatRussianDate(item.watchedAt ?? item.updatedAt)}
                   </p>
                   <Link
-                    to={`/title/${item.mediaType}/${item.id}`}
+                    to={titleHref(item)}
                     onClick={persistBeforeLeave}
                     className="font-display block truncate text-base font-semibold text-slate-950 hover:text-blue-600 dark:text-white dark:hover:text-blue-400"
                   >
@@ -219,7 +221,7 @@ export function HistoryPage() {
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => {
           if (pendingDelete) {
-            removeHistoryEntry(pendingDelete.id, pendingDelete.mediaType);
+            removeHistoryEntry(pendingDelete.id, pendingDelete.mediaType, pendingDelete.provider);
           }
           setPendingDelete(null);
         }}

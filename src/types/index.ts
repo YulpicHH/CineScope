@@ -6,6 +6,8 @@ export interface Genre {
 }
 
 export interface MediaBase {
+  provider?: 'kinopoisk';
+  genreLabels?: string[];
   id: number;
   mediaType: MediaType;
   title: string;
@@ -82,6 +84,8 @@ export interface Person {
 export type LibraryStatus = 'watching' | 'watchlist' | 'watched';
 
 export interface LibraryItem {
+  provider?: 'kinopoisk';
+  genreLabels?: string[];
   id: number;
   mediaType: MediaType;
   title: string;
@@ -126,12 +130,6 @@ export interface MoodDefinition {
   minVoteCount?: number;
 }
 
-export interface MoodMatchResult {
-  item: MediaItem;
-  reason: string;
-  source: 'tmdb' | 'demo';
-}
-
 export type SortOption = 'popularity.desc' | 'vote_average.desc' | 'release_date.desc';
 
 export type CatalogMediaScope = 'all' | MediaType | 'anime';
@@ -147,6 +145,7 @@ export interface CatalogFilters {
   sortBy: SortOption;
   hideWatched: boolean;
   personId?: number | null;
+  personProvider?: 'kinopoisk';
   personName?: string;
 }
 

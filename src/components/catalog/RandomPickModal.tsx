@@ -1,3 +1,4 @@
+import { titleHref } from '../../utils/mediaRoutes';
 import { useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Bookmark, Check, Info, RefreshCw, Star, X } from 'lucide-react';
@@ -127,7 +128,7 @@ export function RandomPickModal({
           <div className="p-5 sm:p-6">
             <div className="flex flex-col gap-5 sm:flex-row">
               <Link
-                to={`/title/${item.mediaType}/${item.id}`}
+                to={titleHref(item)}
                 onClick={onClose}
                 className="mx-auto aspect-[2/3] w-40 shrink-0 overflow-hidden rounded-xl border border-slate-200/80 bg-slate-100 sm:mx-0 sm:w-44 dark:border-white/10 dark:bg-[#0B0E15]"
               >
@@ -179,7 +180,7 @@ export function RandomPickModal({
                   </div>
 
                   <Link
-                    to={`/title/${item.mediaType}/${item.id}`}
+                    to={titleHref(item)}
                     onClick={onClose}
                     className="font-display block text-balance text-2xl font-bold tracking-tight text-slate-950 transition-colors hover:text-blue-600 dark:text-white dark:hover:text-blue-400"
                   >
@@ -199,7 +200,7 @@ export function RandomPickModal({
 
                 <div className="flex flex-wrap items-center gap-2 border-t border-slate-200/70 pt-4 dark:border-white/[0.08]">
                   <Link
-                    to={`/title/${item.mediaType}/${item.id}`}
+                    to={titleHref(item)}
                     onClick={onClose}
                     className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-blue-600 px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-blue-400"
                   >

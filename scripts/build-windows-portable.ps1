@@ -64,7 +64,7 @@ CineScope ${Version} — Портативная версия для Windows (x64
    Google Chrome, Microsoft Edge или Mozilla Firefox.
 
 5. ХРАНЕНИЕ ДАННЫХ
-   Ваша коллекция, история и API-ключи (TMDB / Kinopoisk) сохраняются локально
+   Ваша коллекция, история и ключ Kinopoisk сохраняются локально
    в профиле Windows (%APPDATA%\com.yulpichh.cinescope) и никуда не передаются.
 "@
 

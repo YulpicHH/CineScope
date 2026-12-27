@@ -62,8 +62,7 @@ export function deduplicatePersonCreditEntries(
 }
 
 /**
- * Фильтрует, сортирует и разбивает на страницы полную фильмографию актёра
- * (все фильмы и сериалы с его участием из TMDB `/person/{id}/combined_credits`).
+ * Фильтрует, сортирует и разбивает на страницы фильмографию персоны (локальные и комбинированные списки работ).
  */
 export function filterAndPaginatePersonCredits(
   entries: PersonCreditEntry[],

@@ -28,10 +28,7 @@ import { getPlayerBrowserStatusInfo } from '../utils/quickSearch';
 export function ProfilePage() {
   const { theme, setTheme } = useTheme();
   const {
-    hasApiKey,
     hasKinopoiskKey,
-    tmdbKeySource,
-    isDemoMode,
     openSettingsModal,
   } = useAppMode();
   const {
@@ -156,23 +153,12 @@ export function ProfilePage() {
         <div className="flex items-start justify-between gap-4">
           <div className="space-y-1.5">
             <h2 className="font-display text-base font-semibold text-slate-950 dark:text-white">
-              API-ключи (TMDB и Kinopoisk)
+              Ключ Kinopoisk
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-400">
-              {tmdbKeySource === 'user'
-                ? 'TMDB: используется ваш личный ключ, сохранённый на этом устройстве.'
-                : tmdbKeySource === 'env'
-                  ? 'TMDB: используется локальный ключ из окружения разработки.'
-                  : isDemoMode
-                    ? 'TMDB: активен демо-режим. Укажите свой ключ TMDB API (v3) для доступа ко всему каталогу.'
-                    : hasApiKey
-                      ? 'TMDB: подключён.'
-                      : 'TMDB: ключ не задан.'}
-            </p>
-            <p className="text-sm text-slate-600 dark:text-slate-400">
               {hasKinopoiskKey
-                ? 'Kinopoisk Unofficial API: пользовательский ключ сохранён (кнопка «Смотреть» активна).'
-                : 'Kinopoisk Unofficial API: ключ не указан (можно добавить для работы кнопки «Смотреть»).'}
+                ? 'Kinopoisk Unofficial API: ключ сохранён для каталога, поиска и просмотра.'
+                : 'Kinopoisk Unofficial API: ключ не указан. Его можно добавить вручную или через QR на телевизоре.'}
             </p>
           </div>
           <KeyRound className="h-5 w-5 shrink-0 text-blue-500" aria-hidden="true" />
@@ -184,7 +170,7 @@ export function ProfilePage() {
           className="inline-flex items-center gap-2 rounded-xl border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-100 dark:border-white/15 dark:text-slate-200 dark:hover:bg-white/10"
         >
           <KeyRound className="h-4 w-4" aria-hidden="true" />
-          Настроить API-ключи
+          Настроить ключ Kinopoisk
         </button>
       </section>
 

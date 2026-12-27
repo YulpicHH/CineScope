@@ -186,7 +186,7 @@ export function TvQrPairingPanel({
             Отсканируйте QR-код
           </h3>
           <p className="text-xs leading-relaxed text-slate-400">
-            Откройте камеру на телефоне в той же сети Wi-Fi и вставьте ключи TMDB и Kinopoisk — они применятся автоматически.
+            Откройте камеру на телефоне в той же сети Wi-Fi и вставьте ключ Kinopoisk.
           </p>
         </div>
 
@@ -240,11 +240,11 @@ export function TvQrPairingPanel({
                 aria-hidden="true"
               />
               <p className="text-sm font-semibold text-emerald-200">
-                Ключи получены с телефона
+                Ключ получен с телефона
               </p>
               <p className="text-xs text-slate-400">
                 {busy
-                  ? 'Проверяем ключ TMDB и сохраняем настройки...'
+                  ? 'Проверяем полученный ключ и сохраняем настройки...'
                   : 'Данные подставлены в форму слева.'}
               </p>
             </div>

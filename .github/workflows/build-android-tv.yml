@@ -119,6 +119,9 @@ jobs:
               exit 1
             fi
             echo "Verified persistent Android release keystore secrets are configured."
+            if [[ "${GITHUB_REF}" != "refs/heads/main" && "${GITHUB_REF}" != refs/tags/* ]]; then
+              echo "::notice::Non-main branch build (${GITHUB_REF}): signed APK will be uploaded as workflow Artifact only; GitHub Release publication is disabled."
+            fi
           else
             echo "::warning::Running in test-ephemeral mode. Ephemeral APK CANNOT update over existing installations without uninstalling and losing local user data. GitHub Release publishing is disabled."
           fi
@@ -250,7 +253,10 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub Release
-        if: steps.sign.outputs.signing_mode == 'custom-secret' && (github.event.inputs.build_mode || 'release') == 'release'
+        if: >-
+          steps.sign.outputs.signing_mode == 'custom-secret' &&
+          (github.event.inputs.build_mode || 'release') == 'release' &&
+          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

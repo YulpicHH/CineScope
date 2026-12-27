@@ -580,19 +580,25 @@ test('M7: legacy personName without personId never falls back to unfiltered cata
   assert.match(result.notice ?? '', /не удалось однозначно сопоставить/i);
 });
 
-test('H4, H5 & M6: CI workflows enforce signing safety, npm ci, ESLint and Rust checks, and Rust guards redirects/rename', () => {
+test('H4, H5 & M6: CI workflows enforce signing safety, feature-branch release guards, npm ci, ESLint and Rust checks, and Rust guards redirects/rename', () => {
   const androidWf = readFileSync('.github/workflows/build-android-tv.yml', 'utf8');
   assert.match(androidWf, /npm ci/);
   assert.match(androidWf, /npm run lint:eslint/);
   assert.match(androidWf, /cargo check --manifest-path src-tauri\/Cargo\.toml --target armv7-linux-androideabi/);
   assert.match(androidWf, /cargo check --manifest-path src-tauri\/Cargo\.toml --target aarch64-linux-android/);
-  assert.match(androidWf, /if: steps\.sign\.outputs\.signing_mode == 'custom-secret'/);
+  assert.match(
+    androidWf,
+    /if:\s*>-\s*\n\s*steps\.sign\.outputs\.signing_mode == 'custom-secret' &&\s*\n\s*\(github\.event\.inputs\.build_mode \|\| 'release'\) == 'release' &&\s*\n\s*\(github\.ref == 'refs\/heads\/main' \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\)/,
+  );
   assert.doesNotMatch(androidWf, /signing_mode=ephemeral-ci/);
 
   const desktopWf = readFileSync('.github/workflows/release-desktop.yml', 'utf8');
   assert.equal((desktopWf.match(/npm ci/g) ?? []).length, 2);
   assert.equal((desktopWf.match(/npm run lint:eslint/g) ?? []).length, 2);
   assert.equal((desktopWf.match(/cargo test --manifest-path src-tauri\/Cargo\.toml --lib/g) ?? []).length, 2);
+  assert.match(desktopWf, /publish_release:/);
+  assert.match(desktopWf, /\$\{GITHUB_REF\}"\s*==\s*"refs\/heads\/main"/);
+  assert.match(desktopWf, /needs\.prepare\.outputs\.should_publish == 'true'/);
 
   const kpHttpRs = readFileSync('src-tauri/src/kinopoisk_http.rs', 'utf8');
   assert.match(kpHttpRs, /should_follow_artwork_redirect/);
@@ -600,4 +606,71 @@ test('H4, H5 & M6: CI workflows enforce signing safety, npm ci, ESLint and Rust 
 
   const offlineRs = readFileSync('src-tauri/src/offline.rs', 'utf8');
   assert.match(offlineRs, /rename_manifest_with_retry/);
+});
+
+test('Tauri versions are pinned to compatible major.minor releases across package.json, lockfiles and Cargo.toml', () => {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as {
+    dependencies: Record<string, string>;
+    devDependencies: Record<string, string>;
+  };
+  const lock = JSON.parse(readFileSync('package-lock.json', 'utf8')) as {
+    packages: Record<string, { version?: string; integrity?: string }>;
+  };
+  const bunLock = readFileSync('bun.lock', 'utf8');
+  const cargoToml = readFileSync('src-tauri/Cargo.toml', 'utf8');
+
+  const majorMinor = (versionSpec: string): string => {
+    const match = versionSpec.match(/(\d+)\.(\d+)\.\d+/);
+    assert.ok(match, `Expected explicit major.minor.patch version, got: ${versionSpec}`);
+    return `${match[1]}.${match[2]}`;
+  };
+
+  // Ensure package.json pins minor versions (~ or exact, never loose ^2)
+  for (const [name, spec] of [
+    ['@tauri-apps/api', pkg.dependencies['@tauri-apps/api']],
+    ['@tauri-apps/plugin-opener', pkg.dependencies['@tauri-apps/plugin-opener']],
+    ['@tauri-apps/cli', pkg.devDependencies['@tauri-apps/cli']],
+  ]) {
+    assert.match(spec ?? '', /^~?\d+\.\d+\.\d+$/, `${name} must pin major.minor in package.json (got ${spec})`);
+  }
+
+  const cargoTauri = cargoToml.match(/^tauri\s*=\s*\{\s*version\s*=\s*"([^"]+)"/m)?.[1] ?? '';
+  const cargoTauriBuild = cargoToml.match(/^tauri-build\s*=\s*\{\s*version\s*=\s*"([^"]+)"/m)?.[1] ?? '';
+  const cargoHttp = cargoToml.match(/^tauri-plugin-http\s*=\s*\{\s*version\s*=\s*"([^"]+)"/m)?.[1] ?? '';
+  const cargoOpener = cargoToml.match(/^tauri-plugin-opener\s*=\s*"([^"]+)"/m)?.[1] ?? '';
+
+  for (const [name, spec] of [
+    ['tauri', cargoTauri],
+    ['tauri-build', cargoTauriBuild],
+    ['tauri-plugin-http', cargoHttp],
+    ['tauri-plugin-opener', cargoOpener],
+  ]) {
+    assert.match(spec, /^[~=]\d+\.\d+\.\d+$/, `${name} must pin major.minor in Cargo.toml (got ${spec})`);
+  }
+
+  // Rust tauri and JS @tauri-apps/api + @tauri-apps/cli must match major.minor
+  assert.equal(majorMinor(cargoTauri), majorMinor(pkg.dependencies['@tauri-apps/api']));
+  assert.equal(majorMinor(cargoTauri), majorMinor(pkg.devDependencies['@tauri-apps/cli']));
+  assert.equal(majorMinor(cargoOpener), majorMinor(pkg.dependencies['@tauri-apps/plugin-opener']));
+
+  // package-lock.json and bun.lock must agree on exact resolved versions and integrity hashes
+  for (const pkgName of [
+    '@tauri-apps/api',
+    '@tauri-apps/cli',
+    '@tauri-apps/cli-darwin-arm64',
+    '@tauri-apps/cli-win32-x64-msvc',
+    '@tauri-apps/cli-linux-x64-gnu',
+    '@tauri-apps/plugin-opener',
+  ]) {
+    const lockEntry = lock.packages[`node_modules/${pkgName}`];
+    assert.ok(lockEntry?.version && lockEntry.integrity, `Missing ${pkgName} in package-lock.json`);
+    assert.ok(
+      bunLock.includes(`"${pkgName}@${lockEntry.version}"`),
+      `bun.lock missing exact version ${pkgName}@${lockEntry.version}`,
+    );
+    assert.ok(
+      bunLock.includes(`"${lockEntry.integrity}"`),
+      `bun.lock integrity mismatch for ${pkgName}@${lockEntry.version}`,
+    );
+  }
 });

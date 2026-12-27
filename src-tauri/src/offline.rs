@@ -582,15 +582,12 @@ pub fn classify_stream_url(raw_url: &str, content_type: Option<&str>) -> Option<
         }
     }
 
+    if adblock::is_confirmed_ad_media_url(&parsed) {
+        return None;
+    }
+
     let lower_full = trimmed.to_ascii_lowercase();
-    if lower_full.contains("/vast")
-        || lower_full.contains("/vpaid")
-        || lower_full.contains("/preroll")
-        || lower_full.contains("/midroll")
-        || lower_full.contains("/postroll")
-        || lower_full.contains("/popunder")
-        || lower_full.contains("/clickunder")
-    {
+    if lower_full.contains("/popunder") || lower_full.contains("/clickunder") {
         return None;
     }
 
@@ -1091,13 +1088,44 @@ fn handle_http_connection(
         None => (raw_target, ""),
     };
 
-    // 1. CORS Preflight для /capture (включая Private Network Access для WebView2)
-    if method == "OPTIONS" && path == "/capture" {
+    // 1. CORS Preflight для /capture и /adblock-diag (включая Private Network Access для WebView2)
+    if method == "OPTIONS" && (path == "/capture" || path == "/adblock-diag") {
         let resp = format!(
             "HTTP/1.1 204 No Content\r\n\
              {}\
              Content-Length: 0\r\n\
              Connection: close\r\n\r\n",
+            CAPTURE_CORS_HEADERS
+        );
+        let _ = write_all_quiet(&mut stream, resp.as_bytes());
+        let _ = stream.flush();
+        return;
+    }
+
+    // 1b. POST /adblock-diag?token=... (безопасная санитизированная диагностика без секретов и query)
+    if method == "POST" && path == "/adblock-diag" {
+        let params = parse_query_params(query);
+        let token_ok = params
+            .get("token")
+            .map(|t| t == &expected_token)
+            .unwrap_or(false);
+        if !token_ok {
+            let resp = format!(
+                "HTTP/1.1 403 Forbidden\r\n{}Content-Length: 0\r\nConnection: close\r\n\r\n",
+                CAPTURE_CORS_HEADERS
+            );
+            let _ = write_all_quiet(&mut stream, resp.as_bytes());
+            return;
+        }
+
+        if body.len() <= MAX_CAPTURE_BODY_BYTES {
+            if let Ok(payload) = serde_json::from_slice::<adblock::IncomingDiagnosticPayload>(&body) {
+                adblock::record_diagnostic_event(payload);
+            }
+        }
+
+        let resp = format!(
+            "HTTP/1.1 204 No Content\r\n{}Content-Length: 0\r\nConnection: close\r\n\r\n",
             CAPTURE_CORS_HEADERS
         );
         let _ = write_all_quiet(&mut stream, resp.as_bytes());
@@ -1218,7 +1246,7 @@ pub fn build_stream_sniffer_script(port: u16, token: &str) -> String {
   const IGNORED_EXT_RE = /\.(ts|m4s|m4v|aac|vtt|srt|key|jpe?g|png|webp|gif|svg|css|js|woff2?|ico|json)(\?|$|#)/i;
   const STREAM_URL_RE = /\.(m3u8|mpd|mp4)(\?|$|&|#)/i;
   const STREAM_CT_RE = /(mpegurl|vnd\.apple\.mpegurl|dash\+xml|video\/mp4)/i;
-  const AD_HINT_RE = /(\/vast(\.xml|\b|[/?_-])|\/vpaid\b|\/preroll\b|\/midroll\b|\/postroll\b|\/popunder|\/clickunder|doubleclick\.net|googlesyndication|adfox\.ru|an\.yandex\.ru|videoroll\.net|popads\.net)/i;
+  const AD_HINT_RE = /(\/vast(\.xml|\b|[/?_-])|\/vpaid\b|\/vmap\b|\/preroll\b|\/pre-roll\b|\/midroll\b|\/mid-roll\b|\/postroll\b|\/post-roll\b|\/ad_video|\/video_ad|\/adbreak|\/ad-break|\/popunder|\/clickunder|doubleclick\.net|googlesyndication|adfox\.ru|an\.yandex\.ru|ads\.yandex\.ru|videoroll\.net|videonow\.ru|popads\.net)/i;
 
   function toAbsUrl(raw) {
     if (!raw || typeof raw !== 'string') return null;
@@ -1671,12 +1699,14 @@ impl OfflineState {
     }
 
     pub fn build_embedded_player_init_script(&self, app: &AppHandle) -> String {
-        let mut script = adblock::build_player_guard_script();
         if let Ok((port, token)) = self.ensure_server(app) {
+            let diag_endpoint = format!("http://127.0.0.1:{}/adblock-diag?token={}", port, token);
+            let mut script = adblock::build_player_guard_script_with_context(app, Some(&diag_endpoint));
             script.push('\n');
             script.push_str(&build_stream_sniffer_script(port, &token));
+            return script;
         }
-        script
+        adblock::build_player_guard_script_with_context(app, None)
     }
 
     pub fn clear_seen_streams(&self) {

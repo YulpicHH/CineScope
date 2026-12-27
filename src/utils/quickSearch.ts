@@ -35,6 +35,13 @@ export interface BrowserAvailabilityLike {
   firefox: boolean;
   chrome: boolean;
   edge: boolean;
+  firefoxAdblock?: boolean;
+  chromeAdblockActive?: boolean;
+  chromeAdblockName?: string | null;
+  chromeAdblockDisabledFound?: boolean;
+  edgeAdblockActive?: boolean;
+  edgeAdblockName?: string | null;
+  edgeAdblockDisabledFound?: boolean;
 }
 
 export interface BrowserStatusInfo {
@@ -163,21 +170,54 @@ export function getPlayerBrowserStatusInfo(
   if (!availability) return null;
 
   if (mode === 'firefox_window') {
-    return availability.firefox
-      ? { text: 'Firefox готов', tone: 'ready' }
-      : { text: 'Firefox не найден — откроется встроенное окно', tone: 'warning' };
+    if (!availability.firefox) {
+      return { text: 'Firefox не найден — откроется встроенное окно', tone: 'warning' };
+    }
+    if (availability.firefoxAdblock === true) {
+      return { text: 'Firefox готов (uBlock Origin активен)', tone: 'ready' };
+    }
+    if (availability.firefoxAdblock === false) {
+      return { text: 'Firefox готов (uBlock Origin подключится при запуске)', tone: 'neutral' };
+    }
+    return { text: 'Firefox готов', tone: 'ready' };
   }
 
   if (mode === 'chrome_window') {
-    return availability.chrome
-      ? { text: 'Chrome готов', tone: 'ready' }
-      : { text: 'Chrome не найден — откроется встроенное окно', tone: 'warning' };
+    if (!availability.chrome) {
+      return { text: 'Chrome не найден — откроется встроенное окно', tone: 'warning' };
+    }
+    if (availability.chromeAdblockActive === true) {
+      const ext = availability.chromeAdblockName ? ` (${availability.chromeAdblockName})` : '';
+      return { text: `Chrome готов${ext}`, tone: 'ready' };
+    }
+    if (availability.chromeAdblockActive === false) {
+      return {
+        text: availability.chromeAdblockDisabledFound
+          ? 'Chrome: расширение AdBlock отключено — откроется без блокировки рекламы'
+          : 'Chrome: активный AdBlock не найден — откроется без блокировки рекламы',
+        tone: 'warning',
+      };
+    }
+    return { text: 'Chrome готов', tone: 'ready' };
   }
 
   if (mode === 'edge_window') {
-    return availability.edge
-      ? { text: 'Edge готов', tone: 'ready' }
-      : { text: 'Edge не найден — откроется встроенное окно', tone: 'warning' };
+    if (!availability.edge) {
+      return { text: 'Edge не найден — откроется встроенное окно', tone: 'warning' };
+    }
+    if (availability.edgeAdblockActive === true) {
+      const ext = availability.edgeAdblockName ? ` (${availability.edgeAdblockName})` : '';
+      return { text: `Edge готов${ext}`, tone: 'ready' };
+    }
+    if (availability.edgeAdblockActive === false) {
+      return {
+        text: availability.edgeAdblockDisabledFound
+          ? 'Edge: расширение AdBlock отключено — откроется без блокировки рекламы'
+          : 'Edge: активный AdBlock не найден — откроется без блокировки рекламы',
+        tone: 'warning',
+      };
+    }
+    return { text: 'Edge готов', tone: 'ready' };
   }
 
   return null;

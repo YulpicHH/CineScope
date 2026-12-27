@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 
+import { getPlayerBrowserStatusInfo } from './quickSearch';
+
 const ADBLOCK_RS_PATH = path.resolve(process.cwd(), 'src-tauri/src/adblock.rs');
 const LIB_RS_PATH = path.resolve(process.cwd(), 'src-tauri/src/lib.rs');
 
@@ -40,10 +42,12 @@ interface MockElementInit {
 function createGuardSandbox(guardScript: string) {
   const listeners = new Map<string, Array<(evt: any) => void>>();
   const fetchPassthroughCalls: string[] = [];
+  const beaconPassthroughCalls: string[] = [];
   const xhrPassthroughCalls: Array<{ method: string; url: string; headers: Array<[string, string]> }> = [];
   const appendedNodes: any[] = [];
   const anchorClickPassthrough: string[] = [];
   const formSubmitPassthrough: string[] = [];
+  const mediaSrcPassthrough: string[] = [];
 
   class FakeNode {
     appendChild(child: any) {
@@ -98,6 +102,16 @@ function createGuardSandbox(guardScript: string) {
       return this.attrs[name] ?? null;
     }
 
+    setAttribute(name: string, value: string) {
+      this.attrs[name] = value;
+    }
+
+    append(...nodes: any[]) {
+      for (const n of nodes) {
+        appendedNodes.push(n);
+      }
+    }
+
     closest(selector: string) {
       if (selector === 'a[href]' && this.tagName === 'A' && this.attrs.href) {
         return this;
@@ -131,6 +145,20 @@ function createGuardSandbox(guardScript: string) {
   }
 
   class FakeHTMLElement extends FakeElement {}
+
+  class FakeHTMLMediaElement extends FakeHTMLElement {
+    private _src = '';
+    constructor(tagName = 'VIDEO') {
+      super({ tagName });
+    }
+    get src() {
+      return this._src;
+    }
+    set src(val: string) {
+      this._src = val;
+      mediaSrcPassthrough.push(val);
+    }
+  }
 
   class FakeHTMLAnchorElement extends FakeHTMLElement {
     href: string;
@@ -234,7 +262,11 @@ function createGuardSandbox(guardScript: string) {
   };
 
   const windowMock: Record<string, any> = {
-    location: { href: 'https://kinokino.vip/film/435/', origin: 'https://kinokino.vip' },
+    location: {
+      href: 'https://kinokino.vip/film/435/',
+      origin: 'https://kinokino.vip',
+      hostname: 'kinokino.vip',
+    },
     innerWidth: 1366,
     innerHeight: 820,
     open: () => ({ fakePopup: true }),
@@ -254,12 +286,21 @@ function createGuardSandbox(guardScript: string) {
   };
   windowMock.window = windowMock;
 
+  const navigatorMock = {
+    sendBeacon(url: string) {
+      beaconPassthroughCalls.push(url);
+      return true;
+    },
+  };
+
   const sandbox = {
     window: windowMock,
     document: documentMock,
+    navigator: navigatorMock,
     Node: FakeNode,
     Element: FakeElement,
     HTMLElement: FakeHTMLElement,
+    HTMLMediaElement: FakeHTMLMediaElement,
     HTMLAnchorElement: FakeHTMLAnchorElement,
     HTMLFormElement: FakeHTMLFormElement,
     XMLHttpRequest: FakeXMLHttpRequest,
@@ -281,13 +322,17 @@ function createGuardSandbox(guardScript: string) {
 
   return {
     windowMock,
+    navigatorMock,
     listeners,
     fetchPassthroughCalls,
+    beaconPassthroughCalls,
     xhrPassthroughCalls,
     appendedNodes,
     anchorClickPassthrough,
     formSubmitPassthrough,
+    mediaSrcPassthrough,
     FakeHTMLElement,
+    FakeHTMLMediaElement,
     FakeHTMLAnchorElement,
     FakeHTMLFormElement,
     FakeXMLHttpRequest,
@@ -586,6 +631,181 @@ test('Chromium launcher uses zero unsupported command-line flags and Firefox ena
   assert.ok(
     adblockRs.includes('a[href*="t.me/"]'),
     'FIREFOX_USER_CONTENT_CSS and COSMETIC_CSS should hide Telegram floating widgets',
+  );
+  assert.ok(
+    libRs.includes('extensions.autoDisableScopes'),
+    'Firefox player profile should auto-enable signed extensions placed in isolated profile',
+  );
+  assert.ok(
+    !libRs.includes('xpinstall.signatures.required'),
+    'Firefox player profile must NEVER disable extension signature verification',
+  );
+  assert.ok(
+    adblockRs.includes('disable_reasons') && adblockRs.includes('manifest.json'),
+    'Chromium AdBlock detection must check state == 1, disable_reasons, and manifest.json',
+  );
+});
+
+test('guard script blocks confirmed ad media (.mp4/.m3u8) while preserving 4K movie streams and preventing false positives', async () => {
+  const { guardScript } = extractAdblockArtifacts();
+  const env = createGuardSandbox(guardScript);
+
+  // Confirmed ad media from ad host or explicit pre-roll/mid-roll/VAST paths MUST be blocked
+  const adHostMp4 = 'https://cdn.videoroll.net/creative/promo_15s.mp4';
+  const adPathMp4 = 'https://balancer.example/preroll/casino_ad.mp4?id=7';
+  const adMidrollM3u8 = 'https://balancer.example/mid-roll/spot.m3u8';
+  const adFoxJson = 'https://ads.adfox.ru/258822/getCode?format=json';
+
+  const r1 = await env.windowMock.fetch(adHostMp4);
+  assert.equal(r1.status, 204);
+  const r2 = await env.windowMock.fetch(adPathMp4);
+  assert.equal(r2.status, 200); // VAST/preroll returns empty VAST XML
+  const r3 = await env.windowMock.fetch(adMidrollM3u8);
+  assert.equal(r3.status, 200);
+  const r4 = await env.windowMock.fetch(adFoxJson);
+  assert.equal(r4.status, 200);
+  assert.equal(await r4.text(), '{}');
+
+  // HTMLMediaElement.src blocks ad creative MP4 and dispatches error + ended so player skips to movie
+  const video = new env.FakeHTMLMediaElement('VIDEO');
+  video.src = adHostMp4;
+  assert.equal(env.mediaSrcPassthrough.length, 0);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.ok(video.dispatchedEvents.includes('error'));
+  assert.ok(video.dispatchedEvents.includes('ended'));
+
+  // Normal movie streams including words containing "ad" (mad, download, road, shadow) MUST pass through
+  const safeUrls = [
+    'https://cdn.example-video.net/movies/mad_max_fury_road/master.m3u8?token=abc',
+    'https://cdn.example-video.net/download/shadow_and_bone_4k.mp4',
+    'https://cdn.example-video.net/hls/episode_01/seg-001.ts',
+    'https://cdn.example-video.net/audio/russian_5_1.m4s',
+    'https://cdn.example-video.net/subtitles/ru.vtt',
+    'https://avatars.mds.yandex.net/get-kinopoisk-image/poster.jpg',
+    'https://kinopoiskapiunofficial.tech/api/v2.2/films/435',
+  ];
+  for (const url of safeUrls) {
+    await env.windowMock.fetch(url);
+  }
+  assert.deepEqual(env.fetchPassthroughCalls, safeUrls);
+
+  video.src = 'https://cdn.example-video.net/movies/mad_max/4k.mp4';
+  assert.deepEqual(env.mediaSrcPassthrough, ['https://cdn.example-video.net/movies/mad_max/4k.mp4']);
+
+  // sendBeacon blocks ad tracking beacons and allows non-ad beacons
+  env.navigatorMock.sendBeacon('https://mc.yandex.ru/watch/12345');
+  env.navigatorMock.sendBeacon('https://kinokino.vip/player/ping');
+  assert.deepEqual(env.beaconPassthroughCalls, ['https://kinokino.vip/player/ping']);
+});
+
+test('guard script blocks ad scripts/iframes/sources via setAttribute and Element.append, and sanitizes diagnostics', async () => {
+  const { guardScript } = extractAdblockArtifacts();
+  const env = createGuardSandbox(guardScript);
+
+  const scriptEl = new env.FakeHTMLElement({ tagName: 'SCRIPT' });
+  scriptEl.setAttribute(
+    'src',
+    'https://ads.yandex.ru/vast/token/0123456789abcdef0123456789abcdef/spot.js?api_key=TOPSECRET&cookie=abc',
+  );
+  assert.equal(scriptEl.getAttribute('src'), null);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.deepEqual(scriptEl.dispatchedEvents, ['error']);
+
+  const adSource = new env.FakeHTMLElement({
+    tagName: 'SOURCE',
+    attrs: { src: 'https://balancer.example/ads/video/promo.mp4' },
+  });
+  const okSource = new env.FakeHTMLElement({
+    tagName: 'SOURCE',
+    attrs: { src: 'https://cdn.example-video.net/movie_1080p.mp4' },
+  });
+  const beforeLen = env.appendedNodes.length;
+  env.docEl.append(adSource, okSource);
+  assert.deepEqual(env.appendedNodes.slice(beforeLen), [okSource]);
+
+  // Diagnostics must record sanitized host/path and NEVER leak query parameters or secret tokens
+  const diag: Array<{ host: string; pathPrefix: string }> = env.windowMock.__cinescopeAdDiagnostics;
+  assert.ok(Array.isArray(diag) && diag.length >= 2);
+  const yandexDiag = diag.find((d) => d.host === 'ads.yandex.ru');
+  assert.ok(yandexDiag);
+  assert.ok(!yandexDiag.pathPrefix.includes('TOPSECRET'));
+  assert.ok(!yandexDiag.pathPrefix.includes('cookie'));
+  assert.ok(!yandexDiag.pathPrefix.includes('0123456789abcdef0123456789abcdef'));
+  assert.ok(yandexDiag.pathPrefix.includes('<redacted>'));
+});
+
+test('guard script enforces compiled EasyList/RU AdList rules with @@ exceptions and $third-party semantics', async () => {
+  const { guardScript } = extractAdblockArtifacts();
+  const extraRules = [
+    {
+      pattern: 'regional-vast.example',
+      kind: 'domain',
+      exception: false,
+      thirdParty: true,
+      resourceTypes: ['xmlhttprequest', 'media'],
+    },
+    {
+      pattern: 'safe.regional-vast.example',
+      kind: 'domain',
+      exception: true,
+    },
+    {
+      pattern: 'kinokino.vip',
+      kind: 'domain',
+      exception: false,
+      thirdParty: true,
+    },
+  ];
+  const withRules = guardScript.replace('/*__EXTRA_RULES_JSON__*/ []', JSON.stringify(extraRules));
+  const env = createGuardSandbox(withRules);
+
+  // Third-party ad domain from filter list is blocked (including media)
+  const blocked = await env.windowMock.fetch('https://cdn.regional-vast.example/roll.mp4');
+  assert.equal(blocked.status, 204);
+
+  // @@ exception overrides block rule
+  const excepted = 'https://safe.regional-vast.example/movie.mp4';
+  await env.windowMock.fetch(excepted);
+
+  // $third-party rule never blocks first-party page host
+  const firstParty = 'https://kinokino.vip/player/config.json';
+  await env.windowMock.fetch(firstParty);
+
+  assert.deepEqual(env.fetchPassthroughCalls, [excepted, firstParty]);
+});
+
+test('getPlayerBrowserStatusInfo reports honest AdBlock readiness for Firefox, Chrome, and Edge', () => {
+  assert.deepEqual(
+    getPlayerBrowserStatusInfo('firefox_window', 'macos', {
+      firefox: true,
+      chrome: false,
+      edge: false,
+      firefoxAdblock: true,
+    }),
+    { text: 'Firefox готов (uBlock Origin активен)', tone: 'ready' },
+  );
+  assert.deepEqual(
+    getPlayerBrowserStatusInfo('chrome_window', 'macos', {
+      firefox: false,
+      chrome: true,
+      edge: false,
+      chromeAdblockActive: false,
+      chromeAdblockDisabledFound: true,
+    }),
+    {
+      text: 'Chrome: расширение AdBlock отключено — откроется без блокировки рекламы',
+      tone: 'warning',
+    },
+  );
+  assert.deepEqual(
+    getPlayerBrowserStatusInfo('edge_window', 'windows', {
+      firefox: false,
+      chrome: false,
+      edge: true,
+      edgeAdblockActive: true,
+      edgeAdblockName: 'uBlock Origin Lite',
+    }),
+    { text: 'Edge готов (uBlock Origin Lite)', tone: 'ready' },
   );
 });
 

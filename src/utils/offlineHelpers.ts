@@ -24,9 +24,21 @@ export interface DetectedStreamEvent {
   detectedAt: number;
 }
 
-export interface OfflineDownloadRequest {
+export type OfflineTitleReference =
+  | { tmdbId: number; kinopoiskId?: never }
+  | { kinopoiskId: number; tmdbId?: never };
+
+export function matchesOfflineTitle(
+  entry: { tmdbId?: number; kinopoiskId?: number; mediaType: string },
+  title: { id: number; mediaType: string; provider?: 'kinopoisk' },
+): boolean {
+  return title.provider === 'kinopoisk'
+    ? entry.kinopoiskId === title.id && entry.tmdbId == null
+    : entry.tmdbId === title.id && entry.kinopoiskId == null && entry.mediaType === title.mediaType;
+}
+
+export type OfflineDownloadRequest = OfflineTitleReference & {
   id?: string;
-  tmdbId: number;
   mediaType: OfflineMediaType;
   title: string;
   originalTitle?: string | null;
@@ -43,9 +55,8 @@ export interface OfflineDownloadRequest {
   userAgent?: string | null;
 }
 
-export interface OfflineMediaItem {
+export type OfflineMediaItem = OfflineTitleReference & {
   id: string;
-  tmdbId: number;
   mediaType: string;
   title: string;
   originalTitle: string | null;
@@ -64,9 +75,8 @@ export interface OfflineMediaItem {
   updatedAt: number;
 }
 
-export interface OfflineActiveDownload {
+export type OfflineActiveDownload = OfflineTitleReference & {
   id: string;
-  tmdbId: number;
   mediaType: string;
   title: string;
   year: number | null;

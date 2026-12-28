@@ -1,3 +1,4 @@
+import { getMediaItemKey } from '../utils/catalogHelpers';
 import {
   createContext,
   useCallback,
@@ -14,13 +15,12 @@ import {
   buildRecommendationProfile,
   createEmptyLibraryState,
   LIBRARY_STORAGE_KEY,
-  parseLibraryStorage,
   removeWatchedHistoryEntry,
   removeWatchingEntry,
-  serializeLibraryState,
   setTitleRating,
   toggleFavoriteItem,
 } from '../utils/libraryRules';
+import { clearLibrary, LIBRARY_V2_KEY, LIBRARY_V3_KEY, readLibrary, updateLibrary, withLibraryLock } from '../utils/libraryStorage';
 
 interface ToastMessage {
   id: number;
@@ -39,7 +39,7 @@ interface LibraryContextValue {
   watchedItems: LibraryItem[];
   favoriteItems: LibraryItem[];
   recommendationProfile: ReturnType<typeof buildRecommendationProfile>;
-  getEntry: (id: number, mediaType: MediaType) => LibraryItem | undefined;
+  getEntry: (id: number, mediaType: MediaType, provider?: MediaItem['provider']) => LibraryItem | undefined;
   setStatus: (media: MediaItem, nextStatus: LibraryStatus | null) => void;
   markWatching: (media: MediaItem) => void;
   removeFromWatching: (media: MediaItem) => void;
@@ -47,16 +47,20 @@ interface LibraryContextValue {
   markWatched: (media: MediaItem) => void;
   toggleFavorite: (media: MediaItem) => void;
   rateTitle: (media: MediaItem, rating: number | null) => void;
-  removeHistoryEntry: (id: number, mediaType: MediaType) => void;
+  removeHistoryEntry: (id: number, mediaType: MediaType, provider?: MediaItem['provider']) => void;
   clearAllData: () => void;
 }
 
 const LibraryContext = createContext<LibraryContextValue | null>(null);
 const ToastContext = createContext<ToastContextValue | null>(null);
 
+function findTitle(items: LibraryItem[], media: MediaItem) {
+  return items.find((item) => getMediaItemKey(item) === getMediaItemKey(media));
+}
+
 function loadInitialLibrary(): LibraryStateV1 {
   try {
-    return parseLibraryStorage(localStorage.getItem(LIBRARY_STORAGE_KEY));
+    return readLibrary(localStorage);
   } catch {
     return createEmptyLibraryState();
   }
@@ -65,16 +69,22 @@ function loadInitialLibrary(): LibraryStateV1 {
 export function LibraryProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<LibraryStateV1>(loadInitialLibrary);
   const [toast, setToast] = useState<ToastMessage | null>(null);
-  const itemsRef = useRef<LibraryItem[]>(state.items);
-  itemsRef.current = state.items;
+  const mounted = useRef(false);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(LIBRARY_STORAGE_KEY, serializeLibraryState(state));
-    } catch {
-      // игнорируем квоту/ошибки записи localStorage
-    }
-  }, [state]);
+    mounted.current = true;
+    const refresh = () => setState(loadInitialLibrary());
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === LIBRARY_V3_KEY || event.key === LIBRARY_V2_KEY || event.key === LIBRARY_STORAGE_KEY) refresh();
+    };
+    window.addEventListener('storage', onStorage);
+    void withLibraryLock(() => updateLibrary(localStorage, (items) => items))
+      .then(() => { if (mounted.current) refresh(); }, () => undefined);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
 
   const showToast = useCallback((text: string) => {
     setToast({ id: Date.now(), text });
@@ -91,130 +101,111 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const entryMap = useMemo(() => {
     const map = new Map<string, LibraryItem>();
     for (const item of state.items) {
-      map.set(`${item.mediaType}:${item.id}`, item);
+      map.set(getMediaItemKey(item), item);
     }
     return map;
   }, [state.items]);
 
   const getEntry = useCallback(
-    (id: number, mediaType: MediaType) => entryMap.get(`${mediaType}:${id}`),
+    (id: number, mediaType: MediaType, provider?: MediaItem['provider']) => entryMap.get(getMediaItemKey({ id, mediaType, provider })),
     [entryMap],
   );
 
-  const setStatus = useCallback(
-    (media: MediaItem, nextStatus: LibraryStatus | null) => {
-      setState((prev) => ({
-        ...prev,
-        items: applyTitleStatus(prev.items, media, nextStatus),
-      }));
-      if (nextStatus === 'watching') showToast(`«${media.title}» добавлен в «В процессе»`);
-      else if (nextStatus === 'watchlist') showToast(`«${media.title}» добавлен в «Посмотреть позже»`);
-      else if (nextStatus === 'watched') showToast(`«${media.title}» отмечен как просмотренный`);
-      else showToast(`Статус для «${media.title}» снят`);
-    },
-    [showToast],
-  );
+  const changeItems = useCallback((
+    change: (items: LibraryItem[]) => { items: LibraryItem[]; message?: string },
+  ) => {
+    void withLibraryLock(() => {
+      let message: string | undefined;
+      updateLibrary(localStorage, (items) => {
+        const result = change(items);
+        message = result.message;
+        return result.items;
+      });
+      return message;
+    }).then((message) => {
+      if (!mounted.current) return;
+      setState(loadInitialLibrary());
+      if (message) showToast(message);
+    }, () => {
+      if (mounted.current) showToast('Не удалось сохранить изменения библиотеки.');
+    });
+  }, [showToast]);
 
-  const markWatching = useCallback(
-    (media: MediaItem) => {
-      const existing = itemsRef.current.find(
-        (item) => item.id === media.id && item.mediaType === media.mediaType,
-      );
-      setState((prev) => ({
-        ...prev,
-        items: applyTitleStatus(prev.items, media, 'watching'),
-      }));
-      if (existing?.status !== 'watching') {
-        showToast(`«${media.title}» добавлен в «В процессе»`);
-      }
-    },
-    [showToast],
-  );
+  const setStatus = useCallback((media: MediaItem, nextStatus: LibraryStatus | null) => {
+    const labels = { watching: 'В процессе', watchlist: 'Посмотреть позже', watched: 'Просмотрено' };
+    changeItems((items) => ({
+      items: applyTitleStatus(items, media, nextStatus),
+      message: nextStatus ? `«${media.title}» добавлен в «${labels[nextStatus]}»` : `Статус для «${media.title}» снят`,
+    }));
+  }, [changeItems]);
 
-  const removeFromWatching = useCallback(
-    (media: MediaItem) => {
-      setState((prev) => ({
-        ...prev,
-        items: removeWatchingEntry(prev.items, media.id, media.mediaType),
-      }));
-      showToast(`«${media.title}» убран из «В процессе»`);
-    },
-    [showToast],
-  );
+  const markWatching = useCallback((media: MediaItem) => {
+    changeItems((items) => ({
+      items: applyTitleStatus(items, media, 'watching'),
+      message: findTitle(items, media)?.status === 'watching' ? undefined : `«${media.title}» добавлен в «В процессе»`,
+    }));
+  }, [changeItems]);
 
-  const toggleWatchlist = useCallback(
-    (media: MediaItem) => {
-      const existing = itemsRef.current.find(
-        (item) => item.id === media.id && item.mediaType === media.mediaType,
-      );
-      const next = existing?.status === 'watchlist' ? null : 'watchlist';
-      setStatus(media, next);
-    },
-    [setStatus],
-  );
+  const removeFromWatching = useCallback((media: MediaItem) => {
+    changeItems((items) => ({
+      items: removeWatchingEntry(items, media.id, media.mediaType, undefined, media.provider),
+      message: `«${media.title}» убран из «В процессе»`,
+    }));
+  }, [changeItems]);
 
-  const markWatched = useCallback(
-    (media: MediaItem) => {
-      const existing = itemsRef.current.find(
-        (item) => item.id === media.id && item.mediaType === media.mediaType,
-      );
-      const next = existing?.status === 'watched' ? null : 'watched';
-      setStatus(media, next);
-    },
-    [setStatus],
-  );
+  const toggleWatchlist = useCallback((media: MediaItem) => {
+    changeItems((items) => {
+      const remove = findTitle(items, media)?.status === 'watchlist';
+      return {
+        items: applyTitleStatus(items, media, remove ? null : 'watchlist'),
+        message: remove ? `Статус для «${media.title}» снят` : `«${media.title}» добавлен в «Посмотреть позже»`,
+      };
+    });
+  }, [changeItems]);
 
-  const toggleFavorite = useCallback(
-    (media: MediaItem) => {
-      const existing = itemsRef.current.find(
-        (item) => item.id === media.id && item.mediaType === media.mediaType,
-      );
-      const willBeFav = !existing?.isFavorite;
-      setState((prev) => ({
-        ...prev,
-        items: toggleFavoriteItem(prev.items, media),
-      }));
-      showToast(
-        willBeFav
-          ? `«${media.title}» добавлен в избранное`
-          : `«${media.title}» убран из избранного`,
-      );
-    },
-    [showToast],
-  );
+  const markWatched = useCallback((media: MediaItem) => {
+    changeItems((items) => {
+      const remove = findTitle(items, media)?.status === 'watched';
+      return {
+        items: applyTitleStatus(items, media, remove ? null : 'watched'),
+        message: remove ? `Статус для «${media.title}» снят` : `«${media.title}» отмечен как просмотренный`,
+      };
+    });
+  }, [changeItems]);
 
-  const rateTitle = useCallback(
-    (media: MediaItem, rating: number | null) => {
-      setState((prev) => ({
-        ...prev,
-        items: setTitleRating(prev.items, media, rating),
-      }));
-      if (rating !== null) {
-        showToast(`Оценка ${rating}/10 сохранена для «${media.title}»`);
-      }
-    },
-    [showToast],
-  );
+  const toggleFavorite = useCallback((media: MediaItem) => {
+    changeItems((items) => ({
+      items: toggleFavoriteItem(items, media),
+      message: findTitle(items, media)?.isFavorite
+        ? `«${media.title}» убран из избранного`
+        : `«${media.title}» добавлен в избранное`,
+    }));
+  }, [changeItems]);
 
-  const removeHistoryEntry = useCallback(
-    (id: number, mediaType: MediaType) => {
-      setState((prev) => ({
-        ...prev,
-        items: removeWatchedHistoryEntry(prev.items, id, mediaType),
-      }));
-      showToast('Запись удалена из истории просмотров');
-    },
-    [showToast],
-  );
+  const rateTitle = useCallback((media: MediaItem, rating: number | null) => {
+    changeItems((items) => ({
+      items: setTitleRating(items, media, rating),
+      message: rating === null ? undefined : `Оценка ${rating}/10 сохранена для «${media.title}»`,
+    }));
+  }, [changeItems]);
+
+  const removeHistoryEntry = useCallback((id: number, mediaType: MediaType, provider?: MediaItem['provider']) => {
+    changeItems((items) => ({
+      items: removeWatchedHistoryEntry(items, id, mediaType, undefined, provider),
+      message: 'Запись удалена из истории просмотров',
+    }));
+  }, [changeItems]);
 
   const clearAllData = useCallback(() => {
-    setState(createEmptyLibraryState());
-    try {
-      localStorage.removeItem(LIBRARY_STORAGE_KEY);
-    } catch {
-      // игнорируем
-    }
-    showToast('Локальная библиотека и история очищены');
+    void withLibraryLock(() => clearLibrary(localStorage)).then(() => {
+      if (!mounted.current) return;
+      setState(loadInitialLibrary());
+      showToast('Локальная библиотека и история очищены');
+    }, () => {
+      if (!mounted.current) return;
+      setState(loadInitialLibrary());
+      showToast('Не удалось полностью очистить библиотеку.');
+    });
   }, [showToast]);
 
   const watchingItems = useMemo(

@@ -8,16 +8,20 @@ import {
   buildKinokinoUrl,
   isValidKinopoiskCacheRecord,
   selectBestKinopoiskMatch,
-  type KinopoiskApiCandidate,
   type KinopoiskCacheRecord,
 } from './src/utils/kinopoiskMatcher.ts';
+import { KINOPOISK_WEB_PATH, normalizeKinopoiskApiKey } from './src/services/kinopoiskApi/contract.ts';
+import { kinopoiskWebHandler } from './server/kinopoiskWeb.ts';
+import {
+  fetchLegacyKinopoiskCandidates as fetchKinopoiskCandidates,
+  LegacyKinopoiskUpstreamError as KinopoiskUpstreamError,
+} from './server/kinopoiskUpstream.ts';
 
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const KINOPOISK_API_URL = 'https://kinopoiskapiunofficial.tech/api/v2.2/films';
 const KINOPOISK_CACHE_DIR = path.resolve(__dirname, '.cache');
 const KINOPOISK_CACHE_FILE = path.join(KINOPOISK_CACHE_DIR, 'kinopoisk-map.json');
 
@@ -27,24 +31,6 @@ interface KinopoiskResolvePayload {
   title?: unknown;
   originalTitle?: unknown;
   year?: unknown;
-}
-
-class KinopoiskUpstreamError extends Error {
-  status: number;
-  code: 'INVALID_KEY' | 'RATE_LIMIT' | 'API_UNAVAILABLE';
-  retryable: boolean;
-
-  constructor(
-    status: number,
-    code: 'INVALID_KEY' | 'RATE_LIMIT' | 'API_UNAVAILABLE',
-    message: string,
-    retryable: boolean,
-  ) {
-    super(message);
-    this.status = status;
-    this.code = code;
-    this.retryable = retryable;
-  }
 }
 
 const kinopoiskMemoryCache = new Map<string, KinopoiskCacheRecord>();
@@ -101,95 +87,35 @@ function persistKinopoiskCache(): Promise<void> {
   return cacheWriteQueue;
 }
 
-async function fetchKinopoiskCandidates(
-  keyword: string,
-  typeParam: 'FILM' | 'ALL',
-  apiKey: string,
-): Promise<KinopoiskApiCandidate[]> {
-  const params = new URLSearchParams({
-    keyword,
-    type: typeParam,
-    page: '1',
-  });
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 8000);
-
-  try {
-    const response = await fetch(`${KINOPOISK_API_URL}?${params.toString()}`, {
-      method: 'GET',
-      headers: {
-        'X-API-KEY': apiKey,
-        'Content-Type': 'application/json',
-      },
-      signal: controller.signal,
-    });
-
-    if (response.status === 401 || response.status === 403) {
-      throw new KinopoiskUpstreamError(
-        502,
-        'INVALID_KEY',
-        'Ключ Kinopoisk Unofficial API недействителен или отклонён.',
-        false,
-      );
-    }
-
-    if (response.status === 402 || response.status === 429) {
-      throw new KinopoiskUpstreamError(
-        429,
-        'RATE_LIMIT',
-        'Превышен лимит запросов к Kinopoisk Unofficial API. Попробуйте чуть позже.',
-        true,
-      );
-    }
-
-    if (!response.ok) {
-      throw new KinopoiskUpstreamError(
-        502,
-        'API_UNAVAILABLE',
-        'Сервис поиска Kinopoisk временно недоступен.',
-        true,
-      );
-    }
-
-    const data = (await response.json()) as { items?: unknown };
-    if (!Array.isArray(data.items)) {
-      return [];
-    }
-
-    return data.items.filter(
-      (item): item is KinopoiskApiCandidate =>
-        typeof item === 'object' &&
-        item !== null &&
-        typeof (item as KinopoiskApiCandidate).kinopoiskId === 'number',
-    );
-  } catch (error: unknown) {
-    if (error instanceof KinopoiskUpstreamError) {
-      throw error;
-    }
-    throw new KinopoiskUpstreamError(
-      502,
-      'API_UNAVAILABLE',
-      'Не удалось связаться с Kinopoisk Unofficial API. Проверьте соединение или повторите позже.',
-      true,
-    );
-  } finally {
-    clearTimeout(timeoutId);
-  }
-}
-
 async function startServer() {
   await ensureKinopoiskCacheLoaded();
 
   const app = express();
+  app.use((_request, response, next) => {
+    const images = "img-src 'self' data: blob: https://i.ytimg.com https://kinopoiskapiunofficial.tech https://avatars.mds.yandex.net https://st.kp.yandex.net";
+    const policy = process.env.NODE_ENV === 'production' ? images + "; connect-src 'self'" : images;
+    response.setHeader('Content-Security-Policy', policy);
+    next();
+  });
   const httpServer = http.createServer(app);
   const port = Number(process.env.PORT) || 3000;
 
-  app.use(express.json({ limit: '1mb' }));
+  app.all(KINOPOISK_WEB_PATH, kinopoiskWebHandler);
+  app.use(express.json({ limit: '64kb' }));
 
-  // Маршрут поиска Kinopoisk ID по данным TMDB для формирования внешней ссылки на просмотр
+  // Маршрут поиска Kinopoisk ID для legacy-карточек (строгая BYOK-политика без серверного ключа)
   app.post('/api/kinopoisk/resolve', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (req.header('sec-fetch-site') === 'cross-site') {
+      res.status(400).json({
+        status: 'error',
+        code: 'INVALID_REQUEST',
+        message: 'Кросс-сайтовые запросы не поддерживаются.',
+        retryable: false,
+      });
+      return;
+    }
     const body = (req.body ?? {}) as KinopoiskResolvePayload;
     const tmdbId = typeof body.tmdbId === 'number' ? body.tmdbId : Number(body.tmdbId);
     const mediaType: 'movie' | 'tv' | null =
@@ -212,26 +138,12 @@ async function startServer() {
       return;
     }
 
-    const rawHeaderKey = req.header('x-kinopoisk-api-key')?.trim() ?? '';
-    const headerApiKey =
-      rawHeaderKey &&
-      rawHeaderKey !== 'MY_KINOPOISK_API_KEY' &&
-      rawHeaderKey.length <= 128 &&
-      !/[\s\r\n]/.test(rawHeaderKey)
-        ? rawHeaderKey
-        : '';
-    const rawEnvKey = process.env.KINOPOISK_API_KEY?.trim() ?? '';
-    const envApiKey =
-      rawEnvKey &&
-      rawEnvKey !== 'MY_KINOPOISK_API_KEY' &&
-      rawEnvKey.length <= 128 &&
-      !/[\s\r\n]/.test(rawEnvKey)
-        ? rawEnvKey
-        : '';
-    const apiKey = headerApiKey || envApiKey;
+    const apiKey = normalizeKinopoiskApiKey(
+      req.header('x-kinopoisk-api-key') ?? req.header('x-api-key'),
+    );
 
     if (!apiKey) {
-      res.status(503).json({
+      res.status(401).json({
         status: 'error',
         code: 'NOT_CONFIGURED',
         message: 'Для кнопки «Смотреть» нужен ключ Kinopoisk Unofficial API. Добавьте его в настройках.',

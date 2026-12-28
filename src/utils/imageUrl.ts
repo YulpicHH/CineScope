@@ -1,25 +1,4 @@
-export type TmdbImageSize =
-  | 'w185'
-  | 'w300'
-  | 'w342'
-  | 'w500'
-  | 'w780'
-  | 'w1280'
-  | 'h632'
-  | 'original';
-
 export type PosterVariant = 'thumb' | 'card' | 'detail';
-
-const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p';
-
-export function buildTmdbImageUrl(
-  path: string | null,
-  size: TmdbImageSize = 'w500',
-): string | null {
-  if (!path) return null;
-  if (path.startsWith('http://') || path.startsWith('https://')) return path;
-  return `${TMDB_IMAGE_BASE}/${size}${path}`;
-}
 
 export interface ResponsiveImageProps {
   src: string;
@@ -27,97 +6,40 @@ export interface ResponsiveImageProps {
   sizes?: string;
 }
 
-/**
- * Формирует адаптивные Retina-ready атрибуты src/srcSet/sizes для постеров TMDB.
- * На 2x Retina-дисплеях (macOS Apple Silicon) крупные карточки и страница деталей
- * получают w780, а компактные превью в списках — w342 без лишнего расхода ОЗУ.
- */
+const artworkHosts = new Set([
+  'kinopoiskapiunofficial.tech', 'avatars.mds.yandex.net', 'st.kp.yandex.net',
+]);
+
+// A saved relative path may be a legacy CDN identifier. Only bundled assets and
+// explicitly supported artwork origins may be turned into image requests.
+export function artworkUrl(path: string | null): string | null {
+  if (!path) return null;
+  if (/^\/assets\/[\w\-/]+\.(?:avif|jpe?g|png|webp)$/i.test(path)) return path;
+  try {
+    const url = new URL(path);
+    if (url.protocol !== 'https:' || url.port || url.username || url.password ||
+      !artworkHosts.has(url.hostname)) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
 export function buildPosterImageProps(
-  posterPath: string | null,
+  path: string | null,
   variant: PosterVariant = 'card',
 ): ResponsiveImageProps | null {
-  if (!posterPath) return null;
-
-  if (posterPath.startsWith('http://') || posterPath.startsWith('https://')) {
-    return { src: posterPath };
-  }
-
-  if (variant === 'thumb') {
-    return {
-      src: `${TMDB_IMAGE_BASE}/w342${posterPath}`,
-      srcSet: [
-        `${TMDB_IMAGE_BASE}/w185${posterPath} 185w`,
-        `${TMDB_IMAGE_BASE}/w342${posterPath} 342w`,
-        `${TMDB_IMAGE_BASE}/w500${posterPath} 500w`,
-      ].join(', '),
-      sizes: '(max-width: 640px) 112px, 160px',
-    };
-  }
-
-  if (variant === 'detail') {
-    return {
-      src: `${TMDB_IMAGE_BASE}/w780${posterPath}`,
-      srcSet: [
-        `${TMDB_IMAGE_BASE}/w500${posterPath} 500w`,
-        `${TMDB_IMAGE_BASE}/w780${posterPath} 780w`,
-      ].join(', '),
-      sizes: '(max-width: 768px) 220px, 280px',
-    };
-  }
-
-  return {
-    src: `${TMDB_IMAGE_BASE}/w500${posterPath}`,
-    srcSet: [
-      `${TMDB_IMAGE_BASE}/w342${posterPath} 342w`,
-      `${TMDB_IMAGE_BASE}/w500${posterPath} 500w`,
-      `${TMDB_IMAGE_BASE}/w780${posterPath} 780w`,
-    ].join(', '),
-    sizes: '(max-width: 640px) 46vw, (max-width: 1024px) 24vw, 260px',
-  };
+  const src = artworkUrl(path);
+  if (!src) return null;
+  const sizes = variant === 'detail' ? '(max-width: 768px) 220px, 280px'
+    : variant === 'thumb' ? '(max-width: 640px) 112px, 160px'
+      : '(max-width: 640px) 46vw, (max-width: 1024px) 24vw, 260px';
+  return { src, sizes };
 }
 
-/**
- * Формирует Retina-ready атрибуты для фоновых кадров (Hero и карточка тайтла).
- */
-export function buildBackdropImageProps(
-  backdropPath: string | null,
-): ResponsiveImageProps | null {
-  if (!backdropPath) return null;
-
-  if (backdropPath.startsWith('http://') || backdropPath.startsWith('https://')) {
-    return { src: backdropPath };
-  }
-
-  return {
-    src: `${TMDB_IMAGE_BASE}/w1280${backdropPath}`,
-    srcSet: [
-      `${TMDB_IMAGE_BASE}/w780${backdropPath} 780w`,
-      `${TMDB_IMAGE_BASE}/w1280${backdropPath} 1280w`,
-      `${TMDB_IMAGE_BASE}/original${backdropPath} 1920w`,
-    ].join(', '),
-    sizes: '(max-width: 768px) 100vw, 1280px',
-  };
+export function buildBackdropImageProps(path: string | null): ResponsiveImageProps | null {
+  const src = artworkUrl(path);
+  return src ? { src } : null;
 }
 
-/**
- * Формирует Retina-ready атрибуты для портретов актёров (128px CSS -> 256px+ physical).
- */
-export function buildProfileImageProps(
-  profilePath: string | null,
-): ResponsiveImageProps | null {
-  if (!profilePath) return null;
-
-  if (profilePath.startsWith('http://') || profilePath.startsWith('https://')) {
-    return { src: profilePath };
-  }
-
-  return {
-    src: `${TMDB_IMAGE_BASE}/w300${profilePath}`,
-    srcSet: [
-      `${TMDB_IMAGE_BASE}/w185${profilePath} 185w`,
-      `${TMDB_IMAGE_BASE}/w300${profilePath} 300w`,
-      `${TMDB_IMAGE_BASE}/h632${profilePath} 421w`,
-    ].join(', '),
-    sizes: '128px',
-  };
-}
+export const buildProfileImageProps = buildBackdropImageProps;

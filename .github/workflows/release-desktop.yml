@@ -19,6 +19,11 @@ on:
           - all
           - windows
           - macos
+      publish_release:
+        description: 'Опубликовать публичный GitHub Release (разрешено только из ветки main; из feature-веток всегда загружаются только артефакты)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -31,14 +36,17 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       build_windows: ${{ steps.meta.outputs.build_windows }}
       build_macos: ${{ steps.meta.outputs.build_macos }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
     steps:
       - name: Resolve tag and target platforms
         id: meta
         shell: bash
         run: |
+          SHOULD_PUBLISH="false"
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
             PLATFORMS="all"
+            SHOULD_PUBLISH="true"
           else
             if [[ -n "${{ github.event.inputs.release_tag }}" ]]; then
               TAG="${{ github.event.inputs.release_tag }}"
@@ -48,6 +56,15 @@ jobs:
             PLATFORMS="${{ github.event.inputs.platforms }}"
             if [[ -z "${PLATFORMS}" ]]; then
               PLATFORMS="all"
+            fi
+            if [[ "${{ github.event.inputs.publish_release }}" == "true" ]]; then
+              if [[ "${GITHUB_REF}" == "refs/heads/main" ]]; then
+                SHOULD_PUBLISH="true"
+              else
+                echo "::notice::Non-main branch build (${GITHUB_REF}): GitHub Release publication is disabled. Download test installers from workflow Artifacts."
+              fi
+            else
+              echo "::notice::publish_release=false: GitHub Release publication is skipped. Download test installers from workflow Artifacts."
             fi
           fi
 
@@ -64,6 +81,7 @@ jobs:
           fi
 
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "should_publish=${SHOULD_PUBLISH}" >> "$GITHUB_OUTPUT"
 
   build-windows:
     name: Build Windows x64 (.exe + portable .zip)
@@ -90,12 +108,15 @@ jobs:
           workspaces: 'src-tauri -> target'
 
       - name: Install frontend dependencies
-        run: npm install
+        run: npm ci
 
-      - name: Run frontend checks & unit tests
+      - name: Run frontend and Rust checks & tests
         run: |
           npm run lint
+          npm run lint:eslint
           npm test
+          cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+          cargo test --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Ensure Windows app icon exists
         shell: pwsh
@@ -155,7 +176,15 @@ jobs:
           workspaces: 'src-tauri -> target'
 
       - name: Install frontend dependencies
-        run: npm install
+        run: npm ci
+
+      - name: Run frontend and Rust checks & tests
+        run: |
+          npm run lint
+          npm run lint:eslint
+          npm test
+          cargo check --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin
+          cargo test --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Ensure macOS app icons exist
         run: |
@@ -190,6 +219,7 @@ jobs:
     if: >-
       always() &&
       needs.prepare.result == 'success' &&
+      needs.prepare.outputs.should_publish == 'true' &&
       (needs.build-windows.result == 'success' || needs.build-macos.result == 'success') &&
       needs.build-windows.result != 'failure' &&
       needs.build-macos.result != 'failure'
@@ -239,4 +269,4 @@ jobs:
             ---
 
             ### Настройка API-ключей
-            При первом запуске введите собственный ключ **TMDB API (v3)** (и при желании **Kinopoisk Unofficial API**) или попробуйте приложение в демо-режиме. Все ключи, коллекция и история просмотров хранятся только локально на вашем устройстве.
+            При первом запуске введите собственный ключ **Kinopoisk Unofficial API** или попробуйте приложение в демо-режиме. Все ключи, коллекция и история просмотров хранятся только локально на вашем устройстве.

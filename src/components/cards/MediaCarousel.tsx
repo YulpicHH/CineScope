@@ -1,3 +1,4 @@
+import { getMediaItemKey } from '../../utils/catalogHelpers';
 import { useLayoutEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, ChevronLeft, ChevronRight } from 'lucide-react';
@@ -117,7 +118,7 @@ export function MediaCarousel({
         >
           {items.map((item) => (
             <MediaCard
-              key={`${item.mediaType}:${item.id}`}
+              key={getMediaItemKey(item)}
               item={item}
               compact
               onSelect={onItemSelect}

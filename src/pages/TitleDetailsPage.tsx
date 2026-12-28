@@ -1,3 +1,5 @@
+import { matchesOfflineTitle } from '../utils/offlineHelpers';
+import { personHref } from '../utils/mediaRoutes';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Link,
@@ -35,6 +37,7 @@ import { useLibrary } from '../hooks/useLibrary';
 import {
   openWatchWindow,
   resolveWatchLink,
+  getSavedKinopoiskMatch,
   type KinopoiskWatchResolution,
 } from '../services/kinopoisk';
 import {
@@ -42,14 +45,16 @@ import {
   listOfflineItems,
   type OfflineMediaItem,
 } from '../services/offlineService';
-import { getTitleDetails } from '../services/tmdb';
-import type { MediaType, TitleDetailsData } from '../types';
+import { getKinopoiskDetails } from '../services/kinopoiskCatalog';
+import { buildKinokinoUrl } from '../utils/kinopoiskMatcher';
+import { getDemoTitleDetails } from '../services/demoCatalog';
+import type { LibraryItem, MediaItem, MediaType, TitleDetailsData } from '../types';
 import {
   formatRuntime,
   formatSeasonsCount,
   formatVoteCount,
 } from '../utils/formatters';
-import { buildProfileImageProps, buildTmdbImageUrl } from '../utils/imageUrl';
+import { buildProfileImageProps, artworkUrl } from '../utils/imageUrl';
 import { getLastCatalogSearch } from '../utils/catalogSessionCache';
 import {
   getRouteScroll,
@@ -74,6 +79,25 @@ type WatchResolutionState =
   | { status: 'idle' | 'loading' }
   | KinopoiskWatchResolution;
 
+function savedDetails(saved: LibraryItem): TitleDetailsData {
+  const base = { ...saved, overview: '', backdropPath: null, releaseDate: '', voteCount: 0, popularity: 0, originCountry: [] };
+  const item: MediaItem = saved.mediaType === 'movie'
+    ? { ...base, mediaType: 'movie', runtime: null }
+    : { ...base, mediaType: 'tv', numberOfSeasons: null, numberOfEpisodes: null, episodeRuntime: null };
+  return { item, cast: [], directors: [], writers: [], videos: [], similar: [], countries: [] };
+}
+
+function downloadDetails(download: OfflineMediaItem, id: number): TitleDetailsData {
+  return savedDetails({
+    id, mediaType: download.mediaType === 'tv' ? 'tv' : 'movie',
+    provider: download.kinopoiskId === undefined ? undefined : 'kinopoisk',
+    title: download.title, originalTitle: download.originalTitle ?? '',
+    year: download.year?.toString() ?? '', posterPath: null, genreIds: [], genres: [],
+    voteAverage: 0, status: null, isFavorite: false, watchedAt: null, userRating: null,
+    updatedAt: new Date(download.updatedAt).toISOString(),
+  });
+}
+
 export function TitleDetailsPage() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -82,6 +106,7 @@ export function TitleDetailsPage() {
     mediaType: string;
     id: string;
   }>();
+  const kinopoisk = rawType === 'kinopoisk';
   const mediaType: MediaType = rawType === 'tv' ? 'tv' : 'movie';
   const id = Number(rawId);
 
@@ -95,8 +120,10 @@ export function TitleDetailsPage() {
     rateTitle,
   } = useLibrary();
 
+  const savedEntryRef = useRef<LibraryItem | undefined>(undefined);
+  savedEntryRef.current = getEntry(id, mediaType, kinopoisk ? 'kinopoisk' : undefined);
   const routeKey = `${location.pathname}${location.search}`;
-  const detailsCacheKey = `${mediaType}:${id}:${isDemoMode ? 'demo' : 'live'}:${keysVersion}`;
+  const detailsCacheKey = `${kinopoisk ? 'kinopoisk' : mediaType}:${id}:${isDemoMode ? 'demo' : 'live'}:${keysVersion}`;
   const cachedInitialDetails = getTitleDetailsCache(detailsCacheKey);
 
   const [details, setDetails] = useState<TitleDetailsData | null>(
@@ -118,6 +145,14 @@ export function TitleDetailsPage() {
   const [isOfflineDownloadOpen, setIsOfflineDownloadOpen] = useState(false);
   const [activeOfflineItem, setActiveOfflineItem] =
     useState<OfflineMediaItem | null>(null);
+  const currentOfflineMatches = offlineMatches.filter((entry) =>
+    matchesOfflineTitle(entry, { id, mediaType, provider: kinopoisk ? 'kinopoisk' : undefined }),
+  );
+
+  useEffect(() => {
+    setIsOfflineDownloadOpen(false);
+    setActiveOfflineItem(null);
+  }, [routeKey]);
 
   const refreshOfflineMatches = useCallback(async () => {
     if (!offlineSupported || !Number.isFinite(id)) return;
@@ -126,13 +161,13 @@ export function TitleDetailsPage() {
       setOfflineBaseUrl(snapshot.baseUrl);
       setOfflineMatches(
         snapshot.items.filter(
-          (entry) => entry.tmdbId === id && entry.mediaType === mediaType,
+          (entry) => matchesOfflineTitle(entry, { id, mediaType, provider: kinopoisk ? 'kinopoisk' : undefined }),
         ),
       );
     } catch {
       // Не мешаем просмотру карточки при ошибке чтения локального манифеста
     }
-  }, [offlineSupported, id, mediaType]);
+  }, [offlineSupported, id, mediaType, kinopoisk]);
 
   useEffect(() => {
     if (!offlineSupported) return;
@@ -181,13 +216,18 @@ export function TitleDetailsPage() {
     return typeof state?.idx === 'number' ? state.idx > 0 : false;
   })();
 
+  const detailsRequest = useRef<AbortController | null>(null);
   const loadDetails = useCallback(async () => {
+    detailsRequest.current?.abort();
+    const controller = new AbortController();
+    detailsRequest.current = controller;
     if (!Number.isFinite(id) || id <= 0) {
       setError('Некорректный идентификатор тайтла.');
       setLoading(false);
       return;
     }
 
+    setWatchState({ status: 'idle' });
     const cached = getTitleDetailsCache(detailsCacheKey);
     if (cached) {
       setDetails(cached);
@@ -200,25 +240,52 @@ export function TitleDetailsPage() {
     setLoading(true);
     setError(null);
     setIsDescriptionOpen(false);
-    setWatchState({ status: 'idle' });
     try {
-      const data = await getTitleDetails(mediaType, id, isDemoMode);
+      const saved = savedEntryRef.current;
+      let data: TitleDetailsData;
+      if (kinopoisk) {
+        data = await getKinopoiskDetails(id, controller.signal);
+      } else if (saved && !saved.isDemoData) {
+        data = savedDetails(saved);
+      } else {
+        const demo = saved?.isDemoData || isDemoMode ? getDemoTitleDetails(mediaType, id) : null;
+        if (demo) data = demo;
+        else if (saved) data = savedDetails(saved);
+        else throw new Error('Для этой старой ссылки нет локальной карточки. Найдите тайтл в каталоге Кинопоиска.');
+      }
+      if (controller.signal.aborted) return;
       saveTitleDetailsCache(detailsCacheKey, data);
       setDetails(data);
     } catch (err: unknown) {
+      if (controller.signal.aborted) return;
+      const saved = savedEntryRef.current;
+      if (saved) {
+        setDetails(savedDetails(saved));
+        return;
+      }
+      const offline = offlineSupported ? await listOfflineItems().catch(() => null) : null;
+      if (controller.signal.aborted) return;
+      const download = offline?.items.find((item) => matchesOfflineTitle(item, {
+        id, mediaType, provider: kinopoisk ? 'kinopoisk' : undefined,
+      }));
+      if (download) {
+        setDetails(downloadDetails(download, id));
+        return;
+      }
       setError(
         err instanceof Error
           ? err.message
           : 'Не удалось загрузить информацию о тайтле.',
       );
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }, [mediaType, id, isDemoMode, keysVersion, detailsCacheKey]);
+  }, [kinopoisk, mediaType, id, isDemoMode, offlineSupported, detailsCacheKey]);
 
   useEffect(() => {
     isLeavingRef.current = false;
     void loadDetails();
+    return () => detailsRequest.current?.abort();
   }, [loadDetails]);
 
   // Отслеживаем прокрутку страницы фильма и сохраняем её при уходе (например, при переходе к актёру или похожему фильму)
@@ -290,6 +357,17 @@ export function TitleDetailsPage() {
     if (!details) return;
     let active = true;
     const { item } = details;
+    if (item.id !== id || Boolean(item.provider) !== kinopoisk || (!kinopoisk && item.mediaType !== mediaType)) return;
+    if (item.isDemoData) return;
+    if (kinopoisk) {
+      const kind = item.mediaType === 'tv' ? 'series' : 'movie';
+      const url = buildKinokinoUrl(item.id, kind);
+      setWatchState(url
+        ? { status: 'matched', kinopoiskId: item.id, kinopoiskMediaType: kind, url, cached: false }
+        : { status: 'not_found', message: 'Ссылка на просмотр недоступна.' });
+      setWatchWindowError(null);
+      return;
+    }
     setWatchState({ status: 'loading' });
     setMissingKeyNotice(false);
     setWatchWindowError(null);
@@ -312,7 +390,7 @@ export function TitleDetailsPage() {
     return () => {
       active = false;
     };
-  }, [details, watchRetryCount, keysVersion]);
+  }, [details, watchRetryCount, keysVersion, kinopoisk, id, mediaType]);
 
   const catalogBackHref = `/catalog${getLastCatalogSearch()}`;
   const savedRouteSnapshot =
@@ -342,11 +420,16 @@ export function TitleDetailsPage() {
       </Link>
     );
 
-  if (loading) {
+  const staleDetails = details && (
+    details.item.id !== id || Boolean(details.item.provider) !== kinopoisk ||
+    (!kinopoisk && details.item.mediaType !== mediaType)
+  );
+  if (loading || (staleDetails && !error)) {
     return <DetailsSkeleton />;
   }
 
   if (error || !details) {
+    const knownMatch = kinopoisk ? null : getSavedKinopoiskMatch(mediaType, id);
     return (
       <div className="space-y-4">
         {renderBackControl('Назад в каталог')}
@@ -354,12 +437,18 @@ export function TitleDetailsPage() {
           message={error ?? 'Тайтл не найден.'}
           onRetry={() => void loadDetails()}
         />
+        {knownMatch ? (
+          <Link to={'/title/kinopoisk/' + knownMatch} className="font-semibold text-blue-600 dark:text-blue-300">
+            Открыть ранее найденную карточку Кинопоиска
+          </Link>
+        ) : null}
       </div>
     );
   }
 
   const { item, cast, directors, writers, videos, similar, countries } = details;
-  const entry = getEntry(item.id, item.mediaType);
+  const genreLabels = item.genreLabels ?? item.genres.map((genre) => genre.name);
+  const entry = getEntry(item.id, item.mediaType, item.provider);
   const isWatchlist = entry?.status === 'watchlist';
   const isWatched = entry?.status === 'watched';
   const isFavorite = Boolean(entry?.isFavorite);
@@ -450,7 +539,7 @@ export function TitleDetailsPage() {
                     <span>
                       {item.isDemoData
                         ? `Демо-рейтинг ${item.voteAverage.toFixed(1)}`
-                        : `${item.voteAverage.toFixed(1)} TMDB`}
+                        : `${item.voteAverage.toFixed(1)} ${kinopoisk ? 'Кинопоиск' : 'сохранённый рейтинг'}`}
                     </span>
                     {item.voteCount > 0 ? (
                       <span className="text-xs font-normal text-slate-400">
@@ -460,9 +549,9 @@ export function TitleDetailsPage() {
                   </div>
                 ) : null}
 
-                {item.genres.length > 0 ? (
+                {genreLabels.length > 0 ? (
                   <span className="text-slate-300">
-                    {item.genres.map((g) => g.name).join(' · ')}
+                    {genreLabels.join(' · ')}
                   </span>
                 ) : null}
               </div>
@@ -614,18 +703,18 @@ export function TitleDetailsPage() {
 
                 {offlineSupported ? (
                   <>
-                    {offlineMatches.length > 0 && offlineBaseUrl ? (
+                    {currentOfflineMatches.length > 0 && offlineBaseUrl ? (
                       <button
                         type="button"
                         data-testid="watch-offline-button"
-                        onClick={() => setActiveOfflineItem(offlineMatches[0])}
+                        onClick={() => setActiveOfflineItem(currentOfflineMatches[0])}
                         className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-xl border border-emerald-400/35 bg-emerald-500/20 px-4 py-2.5 text-sm font-semibold text-emerald-100 transition-colors hover:bg-emerald-500/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090B10]"
                       >
                         <HardDrive className="h-4 w-4 shrink-0" aria-hidden="true" />
                         <span>
                           Смотреть офлайн
-                          {offlineMatches.length > 1
-                            ? ` (${offlineMatches.length})`
+                          {currentOfflineMatches.length > 1
+                            ? ` (${currentOfflineMatches.length})`
                             : ''}
                         </span>
                       </button>
@@ -639,7 +728,7 @@ export function TitleDetailsPage() {
                     >
                       <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
                       <span>
-                        {offlineMatches.length > 0
+                        {currentOfflineMatches.length > 0
                           ? 'Скачать ещё'
                           : 'Скачать для офлайн'}
                       </span>
@@ -832,10 +921,11 @@ export function TitleDetailsPage() {
           >
             {cast.map((person) => {
               const photoProps = buildProfileImageProps(person.profilePath);
-              const actorCatalogHref =
-                person.id > 0 && !item.isDemoData
-                  ? `/catalog?person=${person.id}&personName=${encodeURIComponent(person.name)}`
-                  : `/catalog?personName=${encodeURIComponent(person.name)}`;
+              const actorCatalogHref = personHref({
+                id: item.isDemoData ? 0 : person.id,
+                name: person.name,
+                provider: item.provider,
+              });
               return (
                 <Link
                   key={`${person.id}-${person.name}`}
@@ -932,8 +1022,8 @@ export function TitleDetailsPage() {
         ) : (
           <div className="rounded-xl border border-slate-200 bg-white px-5 py-6 text-sm text-slate-600 dark:border-white/[0.08] dark:bg-[#11151E] dark:text-slate-400">
             {item.isDemoData
-              ? 'Встроенные трейлеры YouTube загружаются при подключённом ключе TMDB API.'
-              : 'Для этого тайтла пока нет доступного официального трейлера на YouTube.'}
+              ? 'Трейлеры доступны в онлайн-карточках Кинопоиска.'
+              : 'Для этого тайтла пока нет доступного трейлера на YouTube.'}
           </div>
         )}
       </section>
@@ -960,7 +1050,7 @@ export function TitleDetailsPage() {
         mediaType={item.mediaType}
         year={item.year}
         durationLabel={durationLabel}
-        genres={item.genres.map((g) => g.name)}
+        genres={genreLabels}
         countries={countries}
         voteAverage={item.voteAverage}
         isDemoData={item.isDemoData}
@@ -976,7 +1066,7 @@ export function TitleDetailsPage() {
             onClose={() => setIsOfflineDownloadOpen(false)}
             onDownloadStarted={() => void refreshOfflineMatches()}
             target={{
-              tmdbId: item.id,
+              ...(kinopoisk ? { kinopoiskId: item.id } : { tmdbId: item.id }),
               mediaType: item.mediaType,
               title: item.title,
               originalTitle: item.originalTitle,
@@ -986,7 +1076,7 @@ export function TitleDetailsPage() {
                   ? Number.parseInt(item.year, 10)
                   : null,
               overview: item.overview,
-              posterUrl: buildTmdbImageUrl(item.posterPath, 'w500'),
+              posterUrl: artworkUrl(item.posterPath),
               watchUrl:
                 watchState.status === 'matched' ? watchState.url : null,
             }}

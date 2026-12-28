@@ -78,35 +78,22 @@ function readClientCache(): Record<string, KinopoiskCacheRecord> {
     const raw = window.localStorage.getItem(KP_CLIENT_CACHE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
-    if (typeof parsed !== 'object' || parsed === null) {
-      window.localStorage.removeItem(KP_CLIENT_CACHE_KEY);
-      return {};
-    }
+    if (typeof parsed !== 'object' || parsed === null) return {};
 
     const sanitized: Record<string, KinopoiskCacheRecord> = {};
-    let hadInvalid = false;
-
     for (const [key, value] of Object.entries(parsed)) {
       if (isValidKinopoiskCacheRecord(value) && isConsistentCacheEntry(key, value)) {
         sanitized[key] = value;
-      } else {
-        hadInvalid = true;
       }
     }
-
-    if (hadInvalid) {
-      window.localStorage.setItem(KP_CLIENT_CACHE_KEY, JSON.stringify(sanitized));
-    }
-
     return sanitized;
   } catch {
-    try {
-      window.localStorage.removeItem(KP_CLIENT_CACHE_KEY);
-    } catch {
-      // Игнорируем ошибку доступа к localStorage
-    }
     return {};
   }
+}
+
+export function getSavedKinopoiskMatch(mediaType: 'movie' | 'tv', legacyId: number): number | null {
+  return readClientCache()[buildClientCacheKey(mediaType, legacyId)]?.kinopoisk_id ?? null;
 }
 
 function writeClientCacheRecord(
@@ -405,8 +392,7 @@ export async function resolveWatchLink(
     };
   }
 
-  const shouldRequireUserKey = isTauriRuntime() || import.meta.env.PROD;
-  if (shouldRequireUserKey && !getKinopoiskApiKeyValue()) {
+  if (!getKinopoiskApiKeyValue()) {
     return {
       status: 'missing_key',
       message:

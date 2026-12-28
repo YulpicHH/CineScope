@@ -1,3 +1,4 @@
+import type { OfflineTitleReference } from '../../utils/offlineHelpers';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -30,8 +31,7 @@ import {
   type OfflineMediaType,
 } from '../../services/offlineService';
 
-export interface OfflineDownloadTarget {
-  tmdbId: number;
+export type OfflineDownloadTarget = OfflineTitleReference & {
   mediaType: OfflineMediaType;
   title: string;
   originalTitle?: string | null;
@@ -183,7 +183,7 @@ export function OfflineDownloadModal({
       const cleanEpTitle = isSeries ? episodeTitle.trim() || null : null;
 
       await startOfflineDownload({
-        tmdbId: target.tmdbId,
+        ...(target.kinopoiskId !== undefined ? { kinopoiskId: target.kinopoiskId } : { tmdbId: target.tmdbId }),
         mediaType: target.mediaType,
         title: target.title,
         originalTitle: target.originalTitle ?? null,

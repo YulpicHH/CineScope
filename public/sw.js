@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'cinescope-static-v1';
+const CACHE_VERSION = 'cinescope-static-v2';
 const STATIC_PRECACHE_URLS = [
   '/manifest.webmanifest',
   '/apple-touch-icon.png',
@@ -7,7 +7,6 @@ const STATIC_PRECACHE_URLS = [
 ];
 
 const NEVER_CACHE_HOSTS = new Set([
-  'api.themoviedb.org',
   'kinopoiskapiunofficial.tech',
 ]);
 
@@ -28,7 +27,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== CACHE_VERSION)
+            .filter((key) => key.startsWith('cinescope-static-') && key !== CACHE_VERSION)
             .map((oldKey) => caches.delete(oldKey)),
         ),
       )
@@ -72,7 +71,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Не перехватываем сторонние домены (постеры TMDB, шрифты, трейлеры YouTube)
+  // Не перехватываем сторонние домены (постеры Кинопоиска, шрифты, трейлеры YouTube)
   if (url.origin !== self.location.origin) {
     return;
   }

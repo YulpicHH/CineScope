@@ -20,6 +20,50 @@ export interface AvailablePlayerBrowsers {
   firefox: boolean;
   chrome: boolean;
   edge: boolean;
+  firefoxAdblock?: boolean;
+  chromeAdblockActive?: boolean;
+  chromeAdblockName?: string | null;
+  chromeAdblockDisabledFound?: boolean;
+  edgeAdblockActive?: boolean;
+  edgeAdblockName?: string | null;
+  edgeAdblockDisabledFound?: boolean;
+}
+
+export interface FilterSourceStatus {
+  id: string;
+  name: string;
+  license: string;
+  ruleCount: number;
+  ok: boolean;
+}
+
+export interface ChromiumAdblockDetection {
+  active: boolean;
+  profileName: string | null;
+  extensionName: string | null;
+  disabledFound: boolean;
+}
+
+export interface AdblockDiagnosticEntry {
+  host: string;
+  pathPrefix: string;
+  category: string;
+  resourceType: string;
+  action: string;
+  count: number;
+  lastSeenMs: number;
+}
+
+export interface AdblockStatusInfo {
+  builtinDomainCount: number;
+  cachedRuleCount: number;
+  cachedExceptionCount: number;
+  lastUpdatedMs: number | null;
+  sources: FilterSourceStatus[];
+  firefoxUblockInstalled: boolean;
+  chromeAdblock: ChromiumAdblockDetection;
+  edgeAdblock: ChromiumAdblockDetection;
+  recentDiagnostics: AdblockDiagnosticEntry[];
 }
 
 export function hasStoredPlayerMode(): boolean {
@@ -85,6 +129,19 @@ export async function checkPlayerBrowsers(): Promise<AvailablePlayerBrowsers> {
       firefox: Boolean(result?.firefox),
       chrome: Boolean(result?.chrome),
       edge: Boolean(result?.edge),
+      firefoxAdblock: Boolean(result?.firefoxAdblock),
+      chromeAdblockActive: Boolean(result?.chromeAdblockActive),
+      chromeAdblockName:
+        typeof result?.chromeAdblockName === 'string'
+          ? result.chromeAdblockName
+          : null,
+      chromeAdblockDisabledFound: Boolean(result?.chromeAdblockDisabledFound),
+      edgeAdblockActive: Boolean(result?.edgeAdblockActive),
+      edgeAdblockName:
+        typeof result?.edgeAdblockName === 'string'
+          ? result.edgeAdblockName
+          : null,
+      edgeAdblockDisabledFound: Boolean(result?.edgeAdblockDisabledFound),
     };
   } catch {
     return {
@@ -93,5 +150,31 @@ export async function checkPlayerBrowsers(): Promise<AvailablePlayerBrowsers> {
       chrome: false,
       edge: false,
     };
+  }
+}
+
+export async function getAdblockStatus(): Promise<AdblockStatusInfo | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<AdblockStatusInfo>('get_adblock_status');
+  } catch {
+    return null;
+  }
+}
+
+export async function refreshAdblockFilters(): Promise<AdblockStatusInfo> {
+  return invoke<AdblockStatusInfo>('refresh_adblock_filters');
+}
+
+export async function setupFirefoxAdblock(): Promise<AdblockStatusInfo> {
+  return invoke<AdblockStatusInfo>('setup_firefox_adblock');
+}
+
+export async function clearAdblockDiagnostics(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke('clear_adblock_diagnostics');
+  } catch {
+    // Игнорируем
   }
 }

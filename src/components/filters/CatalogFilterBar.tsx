@@ -27,6 +27,7 @@ interface CatalogFilterBarProps {
   watchedTotalCount: number;
   totalResults?: number;
   highlightMoods?: boolean;
+  kinopoiskMode?: boolean;
   isPickingRandom?: boolean;
   onChange: (next: CatalogFilters) => void;
   onReset: () => void;
@@ -50,6 +51,12 @@ const SORT_OPTIONS: Array<{ value: SortOption; label: string }> = [
   { value: 'release_date.desc', label: 'По дате выхода' },
 ];
 
+const KINOPOISK_SORT_LABELS: Record<SortOption, string> = {
+  'popularity.desc': 'По числу голосов',
+  'vote_average.desc': 'По рейтингу Кинопоиска',
+  'release_date.desc': 'По году',
+};
+
 const SCOPE_OPTIONS: Array<{ value: CatalogMediaScope; label: string }> = [
   { value: 'all', label: 'Все' },
   { value: 'movie', label: 'Фильмы' },
@@ -64,6 +71,7 @@ export function CatalogFilterBar({
   watchedTotalCount,
   totalResults,
   highlightMoods = false,
+  kinopoiskMode = false,
   isPickingRandom = false,
   onChange,
   onReset,
@@ -155,6 +163,7 @@ export function CatalogFilterBar({
               onChange({
                 ...filters,
                 personId: null,
+                personProvider: undefined,
                 personName: '',
               })
             }
@@ -356,7 +365,7 @@ export function CatalogFilterBar({
           >
             {SORT_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
-                {opt.label}
+                {kinopoiskMode ? KINOPOISK_SORT_LABELS[opt.value] : opt.label}
               </option>
             ))}
           </select>

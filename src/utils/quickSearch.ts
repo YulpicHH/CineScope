@@ -1,8 +1,10 @@
+import { getMediaItemKey } from './catalogHelpers';
 import type { MediaItem } from '../types';
 import type { DesktopPlatform } from './platform';
 import type { PlayerModeId } from './playerProfile';
 
 export interface QuickSearchPerson {
+  provider?: 'kinopoisk';
   id: number;
   name: string;
   department: string;
@@ -33,6 +35,13 @@ export interface BrowserAvailabilityLike {
   firefox: boolean;
   chrome: boolean;
   edge: boolean;
+  firefoxAdblock?: boolean;
+  chromeAdblockActive?: boolean;
+  chromeAdblockName?: string | null;
+  chromeAdblockDisabledFound?: boolean;
+  edgeAdblockActive?: boolean;
+  edgeAdblockName?: string | null;
+  edgeAdblockDisabledFound?: boolean;
 }
 
 export interface BrowserStatusInfo {
@@ -78,7 +87,7 @@ export function buildQuickSearchEntries(
   const seenTitles = new Set<string>();
   const uniqueTitles: MediaItem[] = [];
   for (const item of results.titles) {
-    const key = `${item.mediaType}:${item.id}`;
+    const key = getMediaItemKey(item);
     if (seenTitles.has(key)) continue;
     seenTitles.add(key);
     uniqueTitles.push(item);
@@ -100,14 +109,14 @@ export function buildQuickSearchEntries(
   for (const item of uniqueTitles.slice(0, maxTitles)) {
     entries.push({
       kind: 'title',
-      key: `${item.mediaType}:${item.id}`,
+      key: getMediaItemKey(item),
       item,
     });
   }
   for (const person of uniquePeople.slice(0, maxPeople)) {
     entries.push({
       kind: 'person',
-      key: `person:${person.id}`,
+      key: `person:${person.provider ?? 'legacy'}:${person.id}`,
       person,
     });
   }
@@ -161,21 +170,54 @@ export function getPlayerBrowserStatusInfo(
   if (!availability) return null;
 
   if (mode === 'firefox_window') {
-    return availability.firefox
-      ? { text: 'Firefox готов', tone: 'ready' }
-      : { text: 'Firefox не найден — откроется встроенное окно', tone: 'warning' };
+    if (!availability.firefox) {
+      return { text: 'Firefox не найден — откроется встроенное окно', tone: 'warning' };
+    }
+    if (availability.firefoxAdblock === true) {
+      return { text: 'Firefox готов (uBlock Origin активен)', tone: 'ready' };
+    }
+    if (availability.firefoxAdblock === false) {
+      return { text: 'Firefox готов (uBlock Origin подключится при запуске)', tone: 'neutral' };
+    }
+    return { text: 'Firefox готов', tone: 'ready' };
   }
 
   if (mode === 'chrome_window') {
-    return availability.chrome
-      ? { text: 'Chrome готов', tone: 'ready' }
-      : { text: 'Chrome не найден — откроется встроенное окно', tone: 'warning' };
+    if (!availability.chrome) {
+      return { text: 'Chrome не найден — откроется встроенное окно', tone: 'warning' };
+    }
+    if (availability.chromeAdblockActive === true) {
+      const ext = availability.chromeAdblockName ? ` (${availability.chromeAdblockName})` : '';
+      return { text: `Chrome готов${ext}`, tone: 'ready' };
+    }
+    if (availability.chromeAdblockActive === false) {
+      return {
+        text: availability.chromeAdblockDisabledFound
+          ? 'Chrome: расширение AdBlock отключено — откроется без блокировки рекламы'
+          : 'Chrome: активный AdBlock не найден — откроется без блокировки рекламы',
+        tone: 'warning',
+      };
+    }
+    return { text: 'Chrome готов', tone: 'ready' };
   }
 
   if (mode === 'edge_window') {
-    return availability.edge
-      ? { text: 'Edge готов', tone: 'ready' }
-      : { text: 'Edge не найден — откроется встроенное окно', tone: 'warning' };
+    if (!availability.edge) {
+      return { text: 'Edge не найден — откроется встроенное окно', tone: 'warning' };
+    }
+    if (availability.edgeAdblockActive === true) {
+      const ext = availability.edgeAdblockName ? ` (${availability.edgeAdblockName})` : '';
+      return { text: `Edge готов${ext}`, tone: 'ready' };
+    }
+    if (availability.edgeAdblockActive === false) {
+      return {
+        text: availability.edgeAdblockDisabledFound
+          ? 'Edge: расширение AdBlock отключено — откроется без блокировки рекламы'
+          : 'Edge: активный AdBlock не найден — откроется без блокировки рекламы',
+        tone: 'warning',
+      };
+    }
+    return { text: 'Edge готов', tone: 'ready' };
   }
 
   return null;

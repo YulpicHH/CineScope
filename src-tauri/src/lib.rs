@@ -1,3 +1,4 @@
+mod kinopoisk_http;
 #[cfg(desktop)]
 mod adblock;
 #[cfg(desktop)]
@@ -38,8 +39,6 @@ use tv_pairing::{
     TvPairingState,
 };
 
-const KINOPOISK_API_URL: &str = "https://kinopoiskapiunofficial.tech/api/v2.2/films";
-const TMDB_API_BASE_URL: &str = "https://api.themoviedb.org/3";
 #[cfg(desktop)]
 const PLAYER_WINDOW_LABEL: &str = "player";
 
@@ -100,6 +99,8 @@ user_pref("privacy.trackingprotection.cryptomining.enabled", true);
 user_pref("privacy.trackingprotection.fingerprinting.enabled", true);
 user_pref("privacy.annotate_channels.strict_list.enabled", true);
 user_pref("extensions.webcompat.enable_shims", true);
+user_pref("extensions.autoDisableScopes", 0);
+user_pref("extensions.enabledScopes", 15);
 user_pref("network.http.referer.XOriginTrimmingPolicy", 2);
 user_pref("full-screen-api.warning.timeout", 0);
 user_pref("full-screen-api.warning.delay", 0);
@@ -140,6 +141,7 @@ browser {
 
 struct HttpClientState {
     client: reqwest::Client,
+    kinopoisk_redirects_blocked: bool,
 }
 
 #[cfg(desktop)]
@@ -154,6 +156,13 @@ pub struct AvailablePlayerBrowsers {
     pub firefox: bool,
     pub chrome: bool,
     pub edge: bool,
+    pub firefox_adblock: bool,
+    pub chrome_adblock_active: bool,
+    pub chrome_adblock_name: Option<String>,
+    pub chrome_adblock_disabled_found: bool,
+    pub edge_adblock_active: bool,
+    pub edge_adblock_name: Option<String>,
+    pub edge_adblock_disabled_found: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -188,15 +197,6 @@ pub struct KinopoiskCandidatesResult {
     pub retryable: bool,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TmdbProxyResponse {
-    pub ok: bool,
-    pub status: u16,
-    pub body: Option<String>,
-    pub network_error: bool,
-    pub timed_out: bool,
-}
 
 fn current_platform_id() -> &'static str {
     #[cfg(target_os = "windows")]
@@ -492,30 +492,92 @@ fn normalize_player_mode(raw: Option<&str>) -> &'static str {
 }
 
 #[tauri::command]
-fn check_player_browsers() -> AvailablePlayerBrowsers {
+fn check_player_browsers(app: tauri::AppHandle) -> AvailablePlayerBrowsers {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
+        let chrome_adblock = adblock::inspect_chromium_adblocker("chrome");
+        let edge_adblock = adblock::inspect_chromium_adblocker("edge");
         AvailablePlayerBrowsers {
             platform: current_platform_id().to_string(),
             firefox: find_firefox_executable().is_some(),
             chrome: find_chrome_executable().is_some(),
             edge: find_edge_executable().is_some(),
+            firefox_adblock: adblock::is_firefox_profile_adblock_ready(&app),
+            chrome_adblock_active: chrome_adblock.active,
+            chrome_adblock_name: chrome_adblock.extension_name,
+            chrome_adblock_disabled_found: chrome_adblock.disabled_found,
+            edge_adblock_active: edge_adblock.active,
+            edge_adblock_name: edge_adblock.extension_name,
+            edge_adblock_disabled_found: edge_adblock.disabled_found,
         }
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
+        let _ = app;
         AvailablePlayerBrowsers {
             platform: current_platform_id().to_string(),
             firefox: false,
             chrome: false,
             edge: false,
+            firefox_adblock: false,
+            chrome_adblock_active: false,
+            chrome_adblock_name: None,
+            chrome_adblock_disabled_found: false,
+            edge_adblock_active: false,
+            edge_adblock_name: None,
+            edge_adblock_disabled_found: false,
         }
     }
 }
 
 #[tauri::command]
-fn check_firefox_available() -> bool {
-    check_player_browsers().firefox
+fn check_firefox_available(app: tauri::AppHandle) -> bool {
+    check_player_browsers(app).firefox
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn get_adblock_status(app: tauri::AppHandle) -> adblock::AdblockStatusInfo {
+    adblock::get_adblock_status(&app)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+async fn refresh_adblock_filters(app: tauri::AppHandle) -> Result<adblock::AdblockStatusInfo, String> {
+    adblock::refresh_filter_lists(&app).await
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+async fn setup_firefox_adblock(app: tauri::AppHandle) -> Result<adblock::AdblockStatusInfo, String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        adblock::ensure_firefox_ublock_installed(&app, true).await?;
+        Ok(adblock::get_adblock_status(&app))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = app;
+        Err("Автоматическая установка uBlock Origin для профиля Firefox поддерживается на macOS и Windows.".to_string())
+    }
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn clear_adblock_diagnostics() {
+    adblock::clear_diagnostic_events();
+}
+
+#[tauri::command]
+async fn kinopoisk_api_get(
+    request: kinopoisk_http::KinopoiskRequest,
+    api_key: String,
+    http_state: State<'_, HttpClientState>,
+) -> Result<kinopoisk_http::NativeKinopoiskResponse, String> {
+    if !http_state.kinopoisk_redirects_blocked {
+        return Ok(kinopoisk_http::NativeKinopoiskResponse::Network);
+    }
+    Ok(kinopoisk_http::fetch(&http_state.client, request, &api_key).await)
 }
 
 #[tauri::command]
@@ -552,21 +614,17 @@ async fn fetch_kinopoisk_candidates(
 
     let normalized_type = if type_param == "FILM" { "FILM" } else { "ALL" };
 
-    let response = match http_state
-        .client
-        .get(KINOPOISK_API_URL)
-        .query(&[
-            ("keyword", trimmed_keyword),
-            ("type", normalized_type),
-            ("page", "1"),
-        ])
-        .header("X-API-KEY", trimmed_api_key)
-        .header("Content-Type", "application/json")
-        .send()
+    let response = if http_state.kinopoisk_redirects_blocked {
+        kinopoisk_http::fetch_candidates(
+            &http_state.client, trimmed_keyword, normalized_type, trimmed_api_key,
+        )
         .await
-    {
-        Ok(resp) => resp,
-        Err(_) => {
+    } else {
+        None
+    };
+    let response = match response {
+        Some(resp) => resp,
+        None => {
             return Ok(KinopoiskCandidatesResult {
                 status: "error".to_string(),
                 items: Vec::new(),
@@ -614,7 +672,7 @@ async fn fetch_kinopoisk_candidates(
         });
     }
 
-    let parsed = match response.json::<KinopoiskApiResponse>().await {
+    let parsed = match kinopoisk_http::read_bounded_json::<KinopoiskApiResponse>(response).await {
         Ok(data) => data,
         Err(_) => {
             return Ok(KinopoiskCandidatesResult {
@@ -748,6 +806,9 @@ async fn open_watch_window(
             terminate_browser_player(&player_state);
 
             let profile_dir = prepare_firefox_player_profile(&app)?;
+            // Автоматически подключаем официальный подписанный uBlock Origin в изолированный профиль Firefox
+            // (при ошибке сети запуск плеера не блокируется)
+            let _ = adblock::ensure_firefox_ublock_installed(&app, true).await;
             let mut command = Command::new(&firefox_path);
             command
                 .arg("-profile")
@@ -882,78 +943,6 @@ async fn open_watch_window(
     )
 }
 
-fn is_valid_tmdb_endpoint(endpoint: &str) -> bool {
-    endpoint.starts_with('/')
-        && !endpoint.contains("..")
-        && !endpoint.contains("://")
-        && !endpoint.chars().any(|c| c.is_whitespace() || c.is_control())
-}
-
-#[tauri::command]
-async fn tmdb_api_get(
-    endpoint: String,
-    query: Vec<(String, String)>,
-    api_key: String,
-    http_state: State<'_, HttpClientState>,
-) -> Result<TmdbProxyResponse, String> {
-    let trimmed_endpoint = endpoint.trim();
-    if !is_valid_tmdb_endpoint(trimmed_endpoint) {
-        return Err("Некорректный путь запроса к TMDB API.".to_string());
-    }
-
-    let trimmed_key = api_key.trim();
-    if trimmed_key.is_empty() {
-        return Ok(TmdbProxyResponse {
-            ok: false,
-            status: 401,
-            body: None,
-            network_error: false,
-            timed_out: false,
-        });
-    }
-
-    let full_url = format!("{}{}", TMDB_API_BASE_URL, trimmed_endpoint);
-    let mut query_params: Vec<(String, String)> = Vec::with_capacity(query.len() + 1);
-    query_params.push(("api_key".to_string(), trimmed_key.to_string()));
-    for (k, v) in query {
-        if !k.eq_ignore_ascii_case("api_key") {
-            query_params.push((k, v));
-        }
-    }
-
-    let response = match http_state
-        .client
-        .get(&full_url)
-        .query(&query_params)
-        .header("Accept", "application/json")
-        .send()
-        .await
-    {
-        Ok(resp) => resp,
-        Err(err) => {
-            return Ok(TmdbProxyResponse {
-                ok: false,
-                status: 0,
-                body: None,
-                network_error: true,
-                timed_out: err.is_timeout(),
-            });
-        }
-    };
-
-    let status = response.status().as_u16();
-    let ok = response.status().is_success();
-    let body = response.text().await.ok();
-
-    Ok(TmdbProxyResponse {
-        ok,
-        status,
-        body,
-        network_error: false,
-        timed_out: false,
-    })
-}
-
 #[cfg(desktop)]
 #[tauri::command]
 fn get_trailer_embed_url(
@@ -1076,13 +1065,17 @@ fn save_offline_progress(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let client = reqwest::Client::builder()
+    let (client, kinopoisk_redirects_blocked) = match reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
+        .redirect(kinopoisk_http::redirect_policy())
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    {
+        Ok(client) => (client, true),
+        Err(_) => (reqwest::Client::new(), false),
+    };
 
     let builder = tauri::Builder::default()
-        .manage(HttpClientState { client })
+        .manage(HttpClientState { client, kinopoisk_redirects_blocked })
         .manage(TvPairingState::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_http::init());
@@ -1095,12 +1088,16 @@ pub fn run() {
         .manage(TrailerBridgeState::default())
         .manage(OfflineState::default())
         .invoke_handler(tauri::generate_handler![
+            kinopoisk_api_get,
             fetch_kinopoisk_candidates,
-            tmdb_api_get,
             open_watch_window,
             get_trailer_embed_url,
             check_player_browsers,
             check_firefox_available,
+            get_adblock_status,
+            refresh_adblock_filters,
+            setup_firefox_adblock,
+            clear_adblock_diagnostics,
             start_tv_pairing_server,
             stop_tv_pairing_server,
             poll_tv_pairing_result,
@@ -1116,8 +1113,8 @@ pub fn run() {
 
     #[cfg(not(desktop))]
     let builder = builder.invoke_handler(tauri::generate_handler![
+        kinopoisk_api_get,
         fetch_kinopoisk_candidates,
-        tmdb_api_get,
         open_watch_window,
         get_trailer_embed_url,
         check_player_browsers,

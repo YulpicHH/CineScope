@@ -1,3 +1,5 @@
+import { getKinopoiskRecommendations } from '../services/kinopoiskCatalog';
+import { titleHref } from '../utils/mediaRoutes';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { BookOpen, Bookmark, Check, Info, Sparkles, Star } from 'lucide-react';
@@ -10,9 +12,10 @@ import { useAppMode } from '../hooks/useAppMode';
 import { useLibrary } from '../hooks/useLibrary';
 import {
   getHomeSections,
-  getRecommendedForUser,
   type HomeSectionsData,
-} from '../services/tmdb';
+  usesKinopoisk,
+} from '../services/mediaCatalog';
+import { getDemoRecommendations } from '../services/demoCatalog';
 import type { MediaItem } from '../types';
 import {
   getHomeRecommendedCache,
@@ -30,7 +33,8 @@ export function HomePage() {
   const { isDemoMode, keysVersion } = useAppMode();
   const { getEntry, toggleWatchlist, recommendationProfile } = useLibrary();
 
-  const homeCacheKey = `${isDemoMode ? 'demo' : 'live'}:${keysVersion}`;
+  const kinopoisk = usesKinopoisk(isDemoMode);
+  const homeCacheKey = `${kinopoisk ? 'kinopoisk' : isDemoMode ? 'demo' : 'legacy'}:${keysVersion}`;
   const recCacheKey = useMemo(() => {
     const excludeKey = Array.from(recommendationProfile.excludeKeys)
       .sort()
@@ -63,7 +67,7 @@ export function HomePage() {
   );
 
   const loadHome = useCallback(
-    async (forceRefresh = false) => {
+    async (forceRefresh = false, signal?: AbortSignal) => {
       if (!forceRefresh) {
         const cached = getHomeSectionsCache<HomeSectionsData>(homeCacheKey);
         if (cached) {
@@ -76,24 +80,28 @@ export function HomePage() {
       setLoading(true);
       setError(null);
       try {
-        const data = await getHomeSections(isDemoMode);
+        const data = await getHomeSections(isDemoMode, signal);
+        if (signal?.aborted) return;
         saveHomeSectionsCache(homeCacheKey, data);
         setHomeData(data);
       } catch (err: unknown) {
+        if (signal?.aborted) return;
         setError(
           err instanceof Error
             ? err.message
             : 'Не удалось загрузить главную страницу.',
         );
       } finally {
-        setLoading(false);
+        if (!signal?.aborted) setLoading(false);
       }
     },
     [isDemoMode, homeCacheKey],
   );
 
   useEffect(() => {
-    void loadHome();
+    const controller = new AbortController();
+    void loadHome(false, controller.signal);
+    return () => controller.abort();
   }, [loadHome]);
 
   useEffect(() => {
@@ -105,30 +113,44 @@ export function HomePage() {
     }
 
     let active = true;
+    const controller = new AbortController();
     setRecLoading(true);
-    getRecommendedForUser({
-      topMovieGenres: recommendationProfile.topMovieGenres,
-      topTvGenres: recommendationProfile.topTvGenres,
-      excludeKeys: recommendationProfile.excludeKeys,
-      useDemo: isDemoMode,
-    })
+    const recPromise = kinopoisk
+      ? getKinopoiskRecommendations(
+          {
+            topMovieGenres: recommendationProfile.topMovieGenres,
+            topTvGenres: recommendationProfile.topTvGenres,
+            excludeKeys: recommendationProfile.excludeKeys,
+          },
+          controller.signal,
+        )
+      : Promise.resolve(
+          getDemoRecommendations({
+            topMovieGenres: recommendationProfile.topMovieGenres,
+            topTvGenres: recommendationProfile.topTvGenres,
+            excludeKeys: recommendationProfile.excludeKeys,
+          }),
+        );
+
+    recPromise
       .then((items) => {
-        if (active) {
+        if (active && !controller.signal.aborted) {
           saveHomeRecommendedCache(recCacheKey, items);
           setRecommended(items);
         }
       })
       .catch(() => {
-        if (active) setRecommended([]);
+        if (active && !controller.signal.aborted) setRecommended([]);
       })
       .finally(() => {
-        if (active) setRecLoading(false);
+        if (active && !controller.signal.aborted) setRecLoading(false);
       });
 
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [isDemoMode, recCacheKey, recommendationProfile]);
+  }, [isDemoMode, recCacheKey, recommendationProfile, kinopoisk]);
 
   // Отслеживаем и сохраняем вертикальную позицию на главной странице
   useEffect(() => {
@@ -189,7 +211,8 @@ export function HomePage() {
   );
 
   const hero = homeData?.hero ?? null;
-  const heroEntry = hero ? getEntry(hero.id, hero.mediaType) : undefined;
+  const heroGenres = hero?.genreLabels ?? hero?.genres.map((genre) => genre.name) ?? [];
+  const heroEntry = hero ? getEntry(hero.id, hero.mediaType, hero.provider) : undefined;
   const heroInCollection = Boolean(
     heroEntry?.status || heroEntry?.isFavorite,
   );
@@ -234,21 +257,18 @@ export function HomePage() {
           >
             <div className="max-w-2xl space-y-4">
               <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-300">
-                <span>Рекомендация дня</span>
+                <span>{kinopoisk ? 'Из подборок Кинопоиска' : 'Рекомендация дня'}</span>
                 {hero.year ? (
                   <>
                     <span aria-hidden="true">·</span>
                     <span className="tabular-nums">{hero.year}</span>
                   </>
                 ) : null}
-                {hero.genres.length > 0 ? (
+                {heroGenres.length > 0 ? (
                   <>
                     <span aria-hidden="true">·</span>
                     <span>
-                      {hero.genres
-                        .slice(0, 3)
-                        .map((g) => g.name)
-                        .join(', ')}
+                      {heroGenres.slice(0, 3).join(', ')}
                     </span>
                   </>
                 ) : null}
@@ -277,7 +297,7 @@ export function HomePage() {
 
               <div className="flex flex-wrap items-center gap-3 pt-2">
                 <Link
-                  to={`/title/${hero.mediaType}/${hero.id}`}
+                  to={titleHref(hero)}
                   onClick={handleBeforeLeave}
                   className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-blue-400"
                 >
@@ -330,7 +350,7 @@ export function HomePage() {
 
             {!hero.backdropPath ? (
               <Link
-                to={`/title/${hero.mediaType}/${hero.id}`}
+                to={titleHref(hero)}
                 onClick={handleBeforeLeave}
                 aria-label={`Открыть постер: ${hero.title}`}
                 className="hidden w-48 shrink-0 overflow-hidden rounded-xl border border-white/15 shadow-2xl transition-transform duration-200 hover:scale-[1.02] md:block lg:w-52"
@@ -394,7 +414,7 @@ export function HomePage() {
           />
 
           <MediaCarousel
-            title="Новинки"
+            title={kinopoisk ? "Ближайшие релизы" : "Новинки"}
             items={homeData.nowPlaying}
             catalogHref="/catalog?type=movie&sort=release_date.desc"
             loading={loading}
@@ -425,11 +445,11 @@ export function HomePage() {
           originalTitle={hero.originalTitle}
           mediaType={hero.mediaType}
           year={hero.year}
-          genres={hero.genres.map((g) => g.name)}
+          genres={hero.genreLabels ?? hero.genres.map((g) => g.name)}
           voteAverage={hero.voteAverage}
           isDemoData={hero.isDemoData}
           overview={hero.overview}
-          detailsHref={`/title/${hero.mediaType}/${hero.id}`}
+          detailsHref={titleHref(hero)}
         />
       ) : null}
     </div>

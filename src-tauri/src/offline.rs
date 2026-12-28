@@ -89,7 +89,10 @@ pub struct DetectedStreamEvent {
 pub struct OfflineDownloadRequest {
     #[serde(default)]
     pub id: Option<String>,
-    pub tmdb_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmdb_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinopoisk_id: Option<i64>,
     pub media_type: String,
     pub title: String,
     #[serde(default)]
@@ -121,7 +124,10 @@ pub struct OfflineDownloadRequest {
 #[serde(rename_all = "camelCase")]
 pub struct OfflineMediaItem {
     pub id: String,
-    pub tmdb_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmdb_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinopoisk_id: Option<i64>,
     pub media_type: String,
     pub title: String,
     #[serde(default)]
@@ -154,7 +160,10 @@ pub struct OfflineMediaItem {
 #[serde(rename_all = "camelCase")]
 pub struct OfflineActiveDownload {
     pub id: String,
-    pub tmdb_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmdb_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinopoisk_id: Option<i64>,
     pub media_type: String,
     pub title: String,
     pub year: Option<u16>,
@@ -323,35 +332,148 @@ fn resolve_offline_paths(app: &AppHandle) -> Result<OfflinePaths, String> {
     })
 }
 
-fn read_manifest_locked(manifest_path: &Path) -> OfflineManifestFile {
-    let raw = match fs::read_to_string(manifest_path) {
-        Ok(content) => content,
-        Err(_) => {
-            return OfflineManifestFile {
-                version: 1,
-                items: Vec::new(),
-            };
-        }
-    };
+const MANIFEST_VERSION: u32 = 3;
+static MANIFEST_WRITE_ID: AtomicU64 = AtomicU64::new(0);
 
-    serde_json::from_str::<OfflineManifestFile>(&raw).unwrap_or(OfflineManifestFile {
-        version: 1,
-        items: Vec::new(),
-    })
+fn manifest_snapshot(path: &Path, version: u32) -> Result<Option<(Vec<u8>, OfflineManifestFile)>, String> {
+    let raw = match fs::read(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("Не удалось прочитать офлайн-манифест: {err}")),
+    };
+    let value: serde_json::Value = serde_json::from_slice(&raw)
+        .map_err(|_| "Офлайн-манифест повреждён.".to_string())?;
+    if value.get("version").and_then(serde_json::Value::as_u64) != Some(u64::from(version)) {
+        return Err("Неподдерживаемая версия офлайн-манифеста.".to_string());
+    }
+    let manifest: OfflineManifestFile = serde_json::from_value(value)
+        .map_err(|_| "Некорректные записи офлайн-манифеста.".to_string())?;
+    if manifest.items.iter().any(|item| !valid_title_ref(item.tmdb_id, item.kinopoisk_id)) {
+        return Err("Некорректная привязка тайтла в офлайн-манифесте.".to_string());
+    }
+    Ok(Some((raw, manifest)))
 }
 
-fn write_manifest_locked(manifest_path: &Path, manifest: &OfflineManifestFile) -> Result<(), String> {
-    let serialized = serde_json::to_string_pretty(manifest)
-        .map_err(|err| format!("Не удалось сериализовать офлайн-библиотеку: {}", err))?;
-    let tmp_path = manifest_path.with_extension("json.tmp");
-    fs::write(&tmp_path, serialized)
-        .map_err(|err| format!("Не удалось записать временный манифест офлайн-библиотеки: {}", err))?;
-    if let Err(err) = fs::rename(&tmp_path, manifest_path) {
-        let _ = fs::remove_file(manifest_path);
-        fs::rename(&tmp_path, manifest_path)
-            .map_err(|_| format!("Не удалось обновить манифест офлайн-библиотеки: {}", err))?;
+fn valid_title_ref(tmdb: Option<i64>, kinopoisk: Option<i64>) -> bool {
+    match (tmdb, kinopoisk) {
+        (Some(_), None) => true,
+        (None, Some(id)) => (1..=17_000_000).contains(&id),
+        _ => false,
     }
-    Ok(())
+}
+
+fn rename_manifest_with_retry(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut delay_ms = 25u64;
+        for attempt in 0..4 {
+            match fs::rename(tmp, path) {
+                Ok(()) => return Ok(()),
+                Err(err)
+                    if attempt < 3
+                        && (err.kind() == ErrorKind::PermissionDenied
+                            || matches!(err.raw_os_error(), Some(5 | 32))) =>
+                {
+                    thread::sleep(Duration::from_millis(delay_ms));
+                    delay_ms *= 2;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        unreachable!("rename retry loop returns on final attempt")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        fs::rename(tmp, path)
+    }
+}
+
+fn publish_manifest(path: &Path, raw: &[u8]) -> Result<(), String> {
+    let serial = MANIFEST_WRITE_ID.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{}.{}.{serial}.tmp", std::process::id(), now_unix_ms()));
+    let mut file = File::options().write(true).create_new(true).open(&tmp)
+        .map_err(|err| format!("Не удалось создать временный офлайн-манифест: {err}"))?;
+    let written = file.write_all(raw).and_then(|_| file.sync_all());
+    drop(file);
+    let result = written.and_then(|_| {
+        if fs::read(&tmp)? != raw {
+            return Err(std::io::Error::new(ErrorKind::InvalidData, "manifest verification failed"));
+        }
+        // A failed replacement leaves the previous destination in place.
+        rename_manifest_with_retry(&tmp, path)
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result.map_err(|err| format!("Не удалось сохранить офлайн-манифест: {err}"))
+}
+
+fn writable_manifest_locked(path: &Path) -> Result<OfflineManifestFile, String> {
+    let current = path.with_extension("v3.json");
+    if let Some((_, manifest)) = manifest_snapshot(&current, MANIFEST_VERSION)? {
+        return Ok(manifest);
+    }
+    if manifest_snapshot(&path.with_extension("v3.backup.json"), MANIFEST_VERSION)?.is_some() {
+        return Err("Доступна резервная копия офлайн-манифеста. Запись приостановлена.".to_string());
+    }
+    if let Some((_, mut previous)) = manifest_snapshot(&path.with_extension("v2.json"), 2)? {
+        previous.version = MANIFEST_VERSION;
+        write_manifest_locked(path, &previous)?;
+        return Ok(previous);
+    }
+    if manifest_snapshot(&path.with_extension("v2.backup.json"), 2)?.is_some() {
+        return Err("Доступна резервная копия формата v2. Запись приостановлена.".to_string());
+    }
+    let original = path.with_extension("v1.backup.json");
+    let backup = manifest_snapshot(&original, 1)?;
+    let mut manifest = match manifest_snapshot(path, 1)? {
+        Some((raw, manifest)) => {
+            if backup.is_none() {
+                publish_manifest(&original, &raw)?;
+            }
+            manifest
+        }
+        None if backup.is_some() => {
+            return Err("Доступна исходная копия офлайн-манифеста. Запись приостановлена.".to_string());
+        }
+        None => OfflineManifestFile { version: MANIFEST_VERSION, items: Vec::new() },
+    };
+    manifest.version = MANIFEST_VERSION;
+    write_manifest_locked(path, &manifest)?;
+    Ok(manifest)
+}
+
+fn read_manifest_locked(path: &Path) -> Result<OfflineManifestFile, String> {
+    match writable_manifest_locked(path) {
+        Ok(manifest) => Ok(manifest),
+        Err(error) => {
+            for (candidate, version) in [
+                (path.with_extension("v3.backup.json"), MANIFEST_VERSION),
+                (path.with_extension("v2.json"), 2),
+                (path.with_extension("v2.backup.json"), 2),
+                (path.to_path_buf(), 1),
+                (path.with_extension("v1.backup.json"), 1),
+            ] {
+                if let Ok(Some((_, manifest))) = manifest_snapshot(&candidate, version) {
+                    return Ok(manifest);
+                }
+            }
+            Err(error)
+        }
+    }
+}
+
+fn write_manifest_locked(path: &Path, manifest: &OfflineManifestFile) -> Result<(), String> {
+    let current = path.with_extension("v3.json");
+    let serialized = serde_json::to_vec_pretty(manifest)
+        .map_err(|err| format!("Не удалось сериализовать офлайн-библиотеку: {err}"))?;
+    if let Some((raw, _)) = manifest_snapshot(&current, MANIFEST_VERSION)? {
+        if raw == serialized {
+            return Ok(());
+        }
+        publish_manifest(&path.with_extension("v3.backup.json"), &raw)?;
+    }
+    publish_manifest(&current, &serialized)
 }
 
 fn find_binary_path(name: &str) -> Option<PathBuf> {
@@ -460,15 +582,12 @@ pub fn classify_stream_url(raw_url: &str, content_type: Option<&str>) -> Option<
         }
     }
 
+    if adblock::is_confirmed_ad_media_url(&parsed) {
+        return None;
+    }
+
     let lower_full = trimmed.to_ascii_lowercase();
-    if lower_full.contains("/vast")
-        || lower_full.contains("/vpaid")
-        || lower_full.contains("/preroll")
-        || lower_full.contains("/midroll")
-        || lower_full.contains("/postroll")
-        || lower_full.contains("/popunder")
-        || lower_full.contains("/clickunder")
-    {
+    if lower_full.contains("/popunder") || lower_full.contains("/clickunder") {
         return None;
     }
 
@@ -969,13 +1088,44 @@ fn handle_http_connection(
         None => (raw_target, ""),
     };
 
-    // 1. CORS Preflight для /capture (включая Private Network Access для WebView2)
-    if method == "OPTIONS" && path == "/capture" {
+    // 1. CORS Preflight для /capture и /adblock-diag (включая Private Network Access для WebView2)
+    if method == "OPTIONS" && (path == "/capture" || path == "/adblock-diag") {
         let resp = format!(
             "HTTP/1.1 204 No Content\r\n\
              {}\
              Content-Length: 0\r\n\
              Connection: close\r\n\r\n",
+            CAPTURE_CORS_HEADERS
+        );
+        let _ = write_all_quiet(&mut stream, resp.as_bytes());
+        let _ = stream.flush();
+        return;
+    }
+
+    // 1b. POST /adblock-diag?token=... (безопасная санитизированная диагностика без секретов и query)
+    if method == "POST" && path == "/adblock-diag" {
+        let params = parse_query_params(query);
+        let token_ok = params
+            .get("token")
+            .map(|t| t == &expected_token)
+            .unwrap_or(false);
+        if !token_ok {
+            let resp = format!(
+                "HTTP/1.1 403 Forbidden\r\n{}Content-Length: 0\r\nConnection: close\r\n\r\n",
+                CAPTURE_CORS_HEADERS
+            );
+            let _ = write_all_quiet(&mut stream, resp.as_bytes());
+            return;
+        }
+
+        if body.len() <= MAX_CAPTURE_BODY_BYTES {
+            if let Ok(payload) = serde_json::from_slice::<adblock::IncomingDiagnosticPayload>(&body) {
+                adblock::record_diagnostic_event(payload);
+            }
+        }
+
+        let resp = format!(
+            "HTTP/1.1 204 No Content\r\n{}Content-Length: 0\r\nConnection: close\r\n\r\n",
             CAPTURE_CORS_HEADERS
         );
         let _ = write_all_quiet(&mut stream, resp.as_bytes());
@@ -1096,7 +1246,7 @@ pub fn build_stream_sniffer_script(port: u16, token: &str) -> String {
   const IGNORED_EXT_RE = /\.(ts|m4s|m4v|aac|vtt|srt|key|jpe?g|png|webp|gif|svg|css|js|woff2?|ico|json)(\?|$|#)/i;
   const STREAM_URL_RE = /\.(m3u8|mpd|mp4)(\?|$|&|#)/i;
   const STREAM_CT_RE = /(mpegurl|vnd\.apple\.mpegurl|dash\+xml|video\/mp4)/i;
-  const AD_HINT_RE = /(\/vast(\.xml|\b|[/?_-])|\/vpaid\b|\/preroll\b|\/midroll\b|\/postroll\b|\/popunder|\/clickunder|doubleclick\.net|googlesyndication|adfox\.ru|an\.yandex\.ru|videoroll\.net|popads\.net)/i;
+  const AD_HINT_RE = /(\/vast(\.xml|\b|[/?_-])|\/vpaid\b|\/vmap\b|\/preroll\b|\/pre-roll\b|\/midroll\b|\/mid-roll\b|\/postroll\b|\/post-roll\b|\/ad_video|\/video_ad|\/adbreak|\/ad-break|\/popunder|\/clickunder|doubleclick\.net|googlesyndication|adfox\.ru|an\.yandex\.ru|ads\.yandex\.ru|videoroll\.net|videonow\.ru|popads\.net)/i;
 
   function toAbsUrl(raw) {
     if (!raw || typeof raw !== 'string') return null;
@@ -1437,7 +1587,13 @@ async fn download_poster_locally(
     id: &str,
 ) -> Option<String> {
     let parsed = Url::parse(poster_url.trim()).ok()?;
-    if parsed.scheme() != "https" {
+    if parsed.scheme() != "https"
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.path().starts_with("/api/")
+        || !crate::kinopoisk_http::is_artwork_host(parsed.host_str())
+    {
         return None;
     }
 
@@ -1543,12 +1699,14 @@ impl OfflineState {
     }
 
     pub fn build_embedded_player_init_script(&self, app: &AppHandle) -> String {
-        let mut script = adblock::build_player_guard_script();
         if let Ok((port, token)) = self.ensure_server(app) {
+            let diag_endpoint = format!("http://127.0.0.1:{}/adblock-diag?token={}", port, token);
+            let mut script = adblock::build_player_guard_script_with_context(app, Some(&diag_endpoint));
             script.push('\n');
             script.push_str(&build_stream_sniffer_script(port, &token));
+            return script;
         }
-        script
+        adblock::build_player_guard_script_with_context(app, None)
     }
 
     pub fn clear_seen_streams(&self) {
@@ -1625,6 +1783,9 @@ impl OfflineState {
         http_client: &reqwest::Client,
         request: OfflineDownloadRequest,
     ) -> Result<OfflineActiveDownload, String> {
+        if !valid_title_ref(request.tmdb_id, request.kinopoisk_id) {
+            return Err("Укажите идентификатор тайтла одного каталога.".to_string());
+        }
         let deps = check_deps();
         if !deps.ready {
             return Err(
@@ -1639,6 +1800,14 @@ impl OfflineState {
         }
         let parsed_stream = Url::parse(&stream_url)
             .map_err(|_| "Некорректная ссылка на видеопоток.".to_string())?;
+        if parsed_stream.host_str().is_some_and(|host| {
+            let host = host.trim_end_matches('.');
+            ["themoviedb.org", "tmdb.org"].iter().any(|domain| {
+                host == *domain || host.strip_suffix(domain).is_some_and(|prefix| prefix.ends_with('.'))
+            })
+        }) {
+            return Err("Этот источник отключён. Укажите поддерживаемую ссылку на видео.".to_string());
+        }
         match parsed_stream.scheme() {
             "http" | "https" => {}
             _ => return Err("Поддерживаются только ссылки http или https.".to_string()),
@@ -1646,6 +1815,12 @@ impl OfflineState {
 
         let _ = self.ensure_server(app)?;
         let paths = resolve_offline_paths(app)?;
+
+        {
+            let _lock = self.manifest_lock.lock()
+                .map_err(|_| "Не удалось заблокировать офлайн-манифест.".to_string())?;
+            writable_manifest_locked(&paths.manifest_path)?;
+        }
 
         let created_at = now_unix_ms();
         let id = request
@@ -1656,11 +1831,15 @@ impl OfflineState {
             .map(str::to_string)
             .unwrap_or_else(|| {
                 let media_prefix = if request.media_type == "tv" { "tv" } else { "movie" };
+                let title_key = match request.kinopoisk_id {
+                    Some(id) => format!("kp_{id}"),
+                    None => request.tmdb_id.unwrap_or_default().to_string(),
+                };
                 match (request.season, request.episode) {
                     (Some(s), Some(e)) => {
-                        format!("{}_{}_s{}e{}_{}", media_prefix, request.tmdb_id, s, e, created_at)
+                        format!("{}_{}_s{}e{}_{}", media_prefix, title_key, s, e, created_at)
                     }
-                    _ => format!("{}_{}_{}", media_prefix, request.tmdb_id, created_at),
+                    _ => format!("{}_{}_{}", media_prefix, title_key, created_at),
                 }
             });
 
@@ -1674,6 +1853,7 @@ impl OfflineState {
         let active_record = OfflineActiveDownload {
             id: id.clone(),
             tmdb_id: request.tmdb_id,
+            kinopoisk_id: request.kinopoisk_id,
             media_type: if request.media_type == "tv" {
                 "tv".to_string()
             } else {
@@ -1766,21 +1946,14 @@ impl OfflineState {
         if let Ok(paths) = resolve_offline_paths(app) {
             cleanup_partial_video_files(&paths.videos_dir, trimmed);
             let final_video = paths.videos_dir.join(format!("{}.mp4", trimmed));
-            let in_manifest = self
-                .manifest_lock
-                .lock()
-                .ok()
-                .map(|_| {
-                    read_manifest_locked(&paths.manifest_path)
-                        .items
-                        .iter()
-                        .any(|item| item.id == trimmed)
-                })
-                .unwrap_or(false);
-            if !in_manifest {
-                let _ = fs::remove_file(final_video);
-                if let Some(poster) = poster_to_remove {
-                    let _ = fs::remove_file(paths.posters_dir.join(poster));
+            if let Ok(_lock) = self.manifest_lock.lock() {
+                if let Ok(manifest) = writable_manifest_locked(&paths.manifest_path) {
+                    if !manifest.items.iter().any(|item| item.id == trimmed) {
+                        let _ = fs::remove_file(final_video);
+                        if let Some(poster) = poster_to_remove {
+                            let _ = fs::remove_file(paths.posters_dir.join(poster));
+                        }
+                    }
                 }
             }
         }
@@ -1816,18 +1989,8 @@ impl OfflineState {
                 .manifest_lock
                 .lock()
                 .map_err(|_| "Не удалось прочитать офлайн-библиотеку.".to_string())?;
-            let mut manifest = read_manifest_locked(&paths.manifest_path);
-            let mut changed = false;
-            manifest.items.retain(|item| {
-                let exists = paths.videos_dir.join(&item.file_name).is_file();
-                if !exists {
-                    changed = true;
-                }
-                exists
-            });
-            if changed {
-                let _ = write_manifest_locked(&paths.manifest_path, &manifest);
-            }
+            let mut manifest = read_manifest_locked(&paths.manifest_path)?;
+            manifest.items.retain(|item| paths.videos_dir.join(&item.file_name).is_file());
             manifest.items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
             manifest.items
         };
@@ -1858,7 +2021,7 @@ impl OfflineState {
             .manifest_lock
             .lock()
             .map_err(|_| "Не удалось заблокировать манифест офлайн-библиотеки.".to_string())?;
-        let mut manifest = read_manifest_locked(&paths.manifest_path);
+        let mut manifest = writable_manifest_locked(&paths.manifest_path)?;
 
         let mut removed_item: Option<OfflineMediaItem> = None;
         manifest.items.retain(|item| {
@@ -1909,7 +2072,7 @@ impl OfflineState {
             .manifest_lock
             .lock()
             .map_err(|_| "Не удалось обновить прогресс просмотра.".to_string())?;
-        let mut manifest = read_manifest_locked(&paths.manifest_path);
+        let mut manifest = writable_manifest_locked(&paths.manifest_path)?;
 
         let mut updated = false;
         for item in &mut manifest.items {
@@ -2040,11 +2203,13 @@ fn run_download_job(
 
     match result {
         Ok(final_size) if !was_cancelled => {
-            if let Ok(paths) = resolve_offline_paths(&app) {
+            let saved = (|| -> Result<(), String> {
+                let paths = resolve_offline_paths(&app)?;
                 let now = now_unix_ms();
                 let new_item = OfflineMediaItem {
                     id: id.clone(),
                     tmdb_id: job.request.tmdb_id,
+                    kinopoisk_id: job.request.kinopoisk_id,
                     media_type: if job.request.media_type == "tv" {
                         "tv".to_string()
                     } else {
@@ -2067,32 +2232,46 @@ fn run_download_job(
                     updated_at: now,
                 };
 
-                if let Ok(_lock) = manifest_lock.lock() {
-                    let mut manifest = read_manifest_locked(&paths.manifest_path);
-                    manifest.items.retain(|existing| existing.id != id);
-                    manifest.items.push(new_item);
-                    let _ = write_manifest_locked(&paths.manifest_path, &manifest);
+                let _lock = manifest_lock.lock()
+                    .map_err(|_| "Не удалось заблокировать офлайн-манифест.".to_string())?;
+                if is_job_cancelled(&queue, &id) {
+                    return Err("Загрузка отменена.".to_string());
                 }
-            }
+                let mut manifest = writable_manifest_locked(&paths.manifest_path)?;
+                manifest.items.retain(|existing| existing.id != id);
+                manifest.items.push(new_item);
+                write_manifest_locked(&paths.manifest_path, &manifest)
+            })();
 
             if let Ok(mut q) = queue.lock() {
                 q.active_ids.remove(&id);
                 q.running_children.remove(&id);
-                q.active_records.remove(&id);
+                match &saved {
+                    Ok(()) => { q.active_records.remove(&id); }
+                    Err(err) => {
+                        if let Some(record) = q.active_records.get_mut(&id) {
+                            record.status = "error".to_string();
+                            record.error = Some(err.clone());
+                        }
+                    }
+                }
             }
 
-            emit_progress(
-                &app,
-                OfflineProgressEvent {
-                    id: id.clone(),
-                    percent: 100.0,
-                    speed: None,
-                    eta: None,
-                    downloaded_bytes: final_size,
-                    status: "completed".to_string(),
-                    error: None,
-                },
-            );
+            if !is_job_cancelled(&queue, &id) {
+                let status = if saved.is_ok() { "completed" } else { "error" };
+                emit_progress(
+                    &app,
+                    OfflineProgressEvent {
+                        id: id.clone(),
+                        percent: 100.0,
+                        speed: None,
+                        eta: None,
+                        downloaded_bytes: final_size,
+                        status: status.to_string(),
+                        error: saved.err(),
+                    },
+                );
+            }
         }
         Err(err_msg) if !was_cancelled => {
             if let Ok(paths) = resolve_offline_paths(&app) {
@@ -2482,6 +2661,141 @@ fn run_ffmpeg_download(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn with_manifest_fixture(test: impl FnOnce(&Path, &[u8])) {
+        let dir = std::env::temp_dir().join(format!(
+            "cinescope-manifest-{}-{}",
+            std::process::id(),
+            MANIFEST_WRITE_ID.fetch_add(1, Ordering::Relaxed),
+        ));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let path = dir.join("offline-library.json");
+        let legacy = br#"{"version":1,"items":[{
+            "id":"tv_301_s1e2_1","tmdbId":301,"mediaType":"tv","title":"Series",
+            "season":1,"episode":2,"fileName":"saved.mp4","posterFileName":"saved.jpg",
+            "fileSizeBytes":50,"durationSec":124.0,"positionSec":45.0,"createdAt":1,"updatedAt":2
+        }]}"#;
+        fs::write(&path, legacy).unwrap();
+        test(&path, legacy);
+    }
+
+    #[test]
+    fn v3_preserves_v2_and_accepts_independent_kinopoisk_metadata() {
+        with_manifest_fixture(|path, legacy| {
+            let old_path = path.with_extension("v2.json");
+            let mut v2: serde_json::Value = serde_json::from_slice(legacy).unwrap();
+            v2["version"] = serde_json::Value::from(2);
+            let old_bytes = serde_json::to_vec_pretty(&v2).unwrap();
+            fs::write(&old_path, &old_bytes).unwrap();
+            let mut state = writable_manifest_locked(path).unwrap();
+            let mut kp = state.items[0].clone();
+            kp.id = "movie_kp_301_2".to_string();
+            kp.tmdb_id = None;
+            kp.kinopoisk_id = Some(301);
+            state.items.push(kp);
+            write_manifest_locked(path, &state).unwrap();
+            let saved = read_manifest_locked(path).unwrap();
+            assert_eq!(saved.items[0].tmdb_id, Some(301));
+            assert_eq!(saved.items[1].kinopoisk_id, Some(301));
+            assert_eq!(saved.items[1].tmdb_id, None);
+            assert_eq!(fs::read(&old_path).unwrap(), old_bytes);
+            assert_eq!(fs::read(path).unwrap(), legacy);
+            assert!(!valid_title_ref(Some(301), Some(301)));
+            assert!(!valid_title_ref(None, None));
+        });
+    }
+
+    #[test]
+    fn migrates_offline_manifest_once_without_touching_media_or_legacy_bytes() {
+        with_manifest_fixture(|path, legacy| {
+            let video = path.with_file_name("saved.mp4");
+            let poster = path.with_file_name("saved.jpg");
+            fs::write(&video, b"video").unwrap();
+            fs::write(&poster, b"poster").unwrap();
+            let current = read_manifest_locked(path).unwrap();
+            assert_eq!(current.version, MANIFEST_VERSION);
+            let item = &current.items[0];
+            assert_eq!((item.tmdb_id, item.season, item.episode), (Some(301), Some(1), Some(2)));
+            assert_eq!((item.duration_sec, item.position_sec), (Some(124.0), 45.0));
+            assert_eq!(item.file_name, "saved.mp4");
+            assert_eq!(item.poster_file_name.as_deref(), Some("saved.jpg"));
+            assert_eq!(fs::read(path).unwrap(), legacy);
+            assert_eq!(fs::read(path.with_extension("v1.backup.json")).unwrap(), legacy);
+            assert_eq!(read_manifest_locked(path).unwrap().items.len(), 1);
+            assert_eq!(fs::read(video).unwrap(), b"video");
+            assert_eq!(fs::read(poster).unwrap(), b"poster");
+        });
+    }
+
+    #[test]
+    fn damaged_or_unknown_current_manifest_recovers_for_reading_only() {
+        with_manifest_fixture(|path, legacy| {
+            let mut manifest = writable_manifest_locked(path).unwrap();
+            manifest.items[0].position_sec = 60.0;
+            write_manifest_locked(path, &manifest).unwrap();
+            manifest.items[0].position_sec = 70.0;
+            write_manifest_locked(path, &manifest).unwrap();
+            let current = path.with_extension("v3.json");
+            for invalid in [b"{broken".as_slice(), br#"{"version":99,"items":[]}"#] {
+                fs::write(&current, invalid).unwrap();
+                assert_eq!(read_manifest_locked(path).unwrap().items[0].position_sec, 60.0);
+                assert!(writable_manifest_locked(path).is_err());
+                assert_eq!(fs::read(&current).unwrap(), invalid);
+            }
+            assert_eq!(fs::read(path).unwrap(), legacy);
+        });
+    }
+
+    #[test]
+    fn failed_manifest_publication_preserves_existing_destination_and_legacy() {
+        with_manifest_fixture(|path, legacy| {
+            let current = path.with_extension("v3.json");
+            fs::create_dir(&current).unwrap();
+            fs::write(current.join("marker"), b"keep").unwrap();
+            assert!(publish_manifest(&current, b"new").is_err());
+            assert_eq!(fs::read(current.join("marker")).unwrap(), b"keep");
+            assert_eq!(fs::read(path).unwrap(), legacy);
+            assert_eq!(read_manifest_locked(path).unwrap().items[0].position_sec, 45.0);
+            assert!(writable_manifest_locked(path).is_err());
+        });
+    }
+
+    #[test]
+    fn concurrent_manifest_updates_under_lock_keep_download_and_playback_position() {
+        with_manifest_fixture(|path, _| {
+            let lock = Mutex::new(());
+            thread::scope(|scope| {
+                let lock = &lock;
+                scope.spawn(move || {
+                    let _guard = lock.lock().unwrap();
+                    let mut state = writable_manifest_locked(path).unwrap();
+                    state.items[0].position_sec = 110.0;
+                    write_manifest_locked(path, &state).unwrap();
+                });
+                scope.spawn(move || {
+                    let _guard = lock.lock().unwrap();
+                    let mut state = writable_manifest_locked(path).unwrap();
+                    let mut downloaded = state.items[0].clone();
+                    downloaded.id = "movie_301_3".to_string();
+                    downloaded.media_type = "movie".to_string();
+                    state.items.push(downloaded);
+                    write_manifest_locked(path, &state).unwrap();
+                });
+            });
+            let state = read_manifest_locked(path).unwrap();
+            assert_eq!(state.items.len(), 2);
+            assert_eq!(state.items[0].position_sec, 110.0);
+            assert_eq!(state.items[1].tmdb_id, Some(301));
+            assert_eq!(state.items[1].media_type, "movie");
+        });
+    }
 
     #[test]
     fn classifies_streams_and_rejects_segments_and_ads() {

@@ -1,3 +1,4 @@
+import { getMediaItemKey } from '../../utils/catalogHelpers';
 import type { MediaItem } from '../../types';
 import { MediaCard } from './MediaCard';
 
@@ -21,7 +22,7 @@ export function MediaGrid({
   return (
     <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 lg:gap-5">
       {items.map((item) => {
-        const key = `${item.mediaType}:${item.id}`;
+        const key = getMediaItemKey(item);
         return (
           <MediaCard
             key={key}

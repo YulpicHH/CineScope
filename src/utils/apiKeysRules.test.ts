@@ -71,19 +71,19 @@ test('parseStoredApiKeys and serializeStoredApiKeys round-trip safely and reject
 test('resolveAppModeState handles first-run setup, demo mode, and live key transitions', () => {
   // Первый запуск без ключа и без выбора демо -> показать настройку
   assert.deepEqual(
-    resolveAppModeState({ effectiveTmdbKey: '', demoChosen: false }),
+    resolveAppModeState({ effectiveKinopoiskKey: '', demoChosen: false }),
     { hasApiKey: false, isDemoMode: false, needsSetup: true },
   );
 
   // Пользователь выбрал демо-режим -> демо активно, окно настройки не блокирует
   assert.deepEqual(
-    resolveAppModeState({ effectiveTmdbKey: '', demoChosen: true }),
+    resolveAppModeState({ effectiveKinopoiskKey: '', demoChosen: true }),
     { hasApiKey: false, isDemoMode: true, needsSetup: false },
   );
 
-  // Пользователь ввёл ключ TMDB -> мгновенный выход из демо-режима и переход в живой режим
+  // Пользователь ввёл ключ Kinopoisk -> мгновенный выход из демо-режима и переход в живой режим
   assert.deepEqual(
-    resolveAppModeState({ effectiveTmdbKey: 'valid_key_32chars', demoChosen: true }),
+    resolveAppModeState({ effectiveKinopoiskKey: 'valid_key_32chars', demoChosen: true }),
     { hasApiKey: true, isDemoMode: false, needsSetup: false },
   );
 });

@@ -22,21 +22,21 @@ export const MACOS_PLAYER_MODE_OPTIONS: readonly PlayerModeOption[] = [
     label: 'Firefox',
     badge: '4K',
     description:
-      'Отдельное чистое окно Firefox без вкладок и адресной строки с встроенной защитой от рекламы, попапов и плавающих виджетов — поддерживает 4K (2160p).',
+      'Отдельное чистое окно Firefox (4K / 2160p). При подключённом подписанном uBlock Origin в профиле плеера блокирует VAST/pre-roll видеорекламу и RuNet-сети на сетевом уровне без VPN.',
   },
   {
     id: 'chrome_window',
     label: 'Chrome',
     badge: '4K',
     description:
-      'Чистое окно Google Chrome без предупреждений и лишних панелей — поддерживает 4K (2160p) и автоматически использует ваш установленный AdBlock (uBlock Origin / AdGuard), если он есть.',
+      'Чистое окно Google Chrome (4K / 2160p). Использует профиль с подтверждённо активным блокировщиком (uBlock Origin Lite / AdGuard); без активного расширения запускается изолированный профиль без блокировки видеорекламы.',
   },
   {
     id: 'embedded_webkit',
     label: 'Встроенный',
     badge: 'до 1080p',
     description:
-      'Открывается прямо внутри CineScope на системном движке macOS WebKit с полной встроенной блокировкой видеорекламы, попапов и плавающих виджетов.',
+      'Открывается внутри CineScope (macOS WebKit) со встроенным щитом от VAST/VPAID, рекламных видеороликов, попапов и обновляемыми фильтрами RU AdList / AdGuard / EasyList.',
   },
 ] as const;
 
@@ -46,28 +46,28 @@ export const WINDOWS_PLAYER_MODE_OPTIONS: readonly PlayerModeOption[] = [
     label: 'Встроенный',
     badge: '4K',
     description:
-      'Открывается прямо внутри CineScope на системном движке Windows WebView2 (Chromium) — поддерживает 4K (2160p) и полную встроенную блокировку рекламы, попапов и плавающих виджетов.',
+      'Открывается внутри CineScope (Windows WebView2 / 4K) со встроенным щитом от VAST/VPAID, рекламных видеороликов, попапов и обновляемыми фильтрами RU AdList / AdGuard / EasyList.',
   },
   {
     id: 'chrome_window',
     label: 'Chrome',
     badge: '4K',
     description:
-      'Чистое окно Google Chrome без предупреждений и лишних панелей — поддерживает 4K (2160p) и автоматически использует ваш установленный AdBlock (uBlock Origin / AdGuard), если он есть.',
+      'Чистое окно Google Chrome (4K / 2160p). Использует профиль с подтверждённо активным блокировщиком (uBlock Origin Lite / AdGuard); без активного расширения запускается изолированный профиль без блокировки видеорекламы.',
   },
   {
     id: 'edge_window',
     label: 'Edge',
     badge: '4K',
     description:
-      'Чистое окно Microsoft Edge без предупреждений и боковых панелей — поддерживает 4K (2160p) и автоматически использует установленный AdBlock, если он есть.',
+      'Чистое окно Microsoft Edge (4K / 2160p). Использует профиль с подтверждённо активным блокировщиком; без активного расширения запускается изолированный профиль без блокировки видеорекламы.',
   },
   {
     id: 'firefox_window',
     label: 'Firefox',
     badge: '4K',
     description:
-      'Отдельное чистое окно Firefox без вкладок и адресной строки с встроенной защитой от рекламы, попапов и плавающих виджетов — поддерживает 4K (2160p).',
+      'Отдельное чистое окно Firefox (4K / 2160p). При подключённом подписанном uBlock Origin в профиле плеера блокирует VAST/pre-roll видеорекламу и RuNet-сети на сетевом уровне без VPN.',
   },
 ] as const;
 

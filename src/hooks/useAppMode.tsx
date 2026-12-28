@@ -10,16 +10,13 @@ import {
 import {
   clearStoredApiKeys,
   getEffectiveKinopoiskKey,
-  getEffectiveTmdbKey,
   getStoredApiKeys,
   saveStoredApiKeys,
   subscribeApiKeys,
 } from '../services/apiKeys';
-import { clearKinopoiskClientCache } from '../services/kinopoisk';
 import {
   DEMO_MODE_STORAGE_KEY,
   resolveAppModeState,
-  type ApiKeySource,
   type StoredApiKeys,
 } from '../utils/apiKeysRules';
 
@@ -27,8 +24,6 @@ interface AppModeContextValue {
   hasApiKey: boolean;
   hasUserKeys: boolean;
   hasKinopoiskKey: boolean;
-  tmdbKeySource: ApiKeySource;
-  userTmdbApiKey: string;
   userKinopoiskApiKey: string;
   keysVersion: number;
   isDemoMode: boolean;
@@ -36,7 +31,7 @@ interface AppModeContextValue {
   settingsModalOpen: boolean;
   openSettingsModal: () => void;
   closeSettingsModal: () => void;
-  saveApiKeys: (next: StoredApiKeys, options?: { keepOpen?: boolean }) => void;
+  saveApiKeys: (next: StoredApiKeys, options?: { keepOpen?: boolean; persist?: boolean }) => void;
   clearApiKeys: () => void;
   enterDemoMode: () => void;
   exitDemoMode: () => void;
@@ -69,30 +64,18 @@ export function AppModeProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const effectiveTmdb = useMemo(
-    () => getEffectiveTmdbKey(),
-    // Пересчитываем при каждом обновлении пользовательских ключей
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [storedKeys, keysVersion],
-  );
-  const effectiveKinopoisk = useMemo(
-    () => getEffectiveKinopoiskKey(),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [storedKeys, keysVersion],
-  );
+  const effectiveKinopoisk = getEffectiveKinopoiskKey();
 
   const modeState = useMemo(
     () =>
       resolveAppModeState({
-        effectiveTmdbKey: effectiveTmdb.value,
+        effectiveKinopoiskKey: effectiveKinopoisk.value,
         demoChosen: demoChoice,
       }),
-    [effectiveTmdb.value, demoChoice],
+    [effectiveKinopoisk.value, demoChoice],
   );
 
-  const hasUserKeys = Boolean(
-    storedKeys.tmdbApiKey || storedKeys.kinopoiskApiKey,
-  );
+  const hasUserKeys = Boolean(storedKeys.kinopoiskApiKey);
   const hasKinopoiskKey = effectiveKinopoisk.value.length > 0;
 
   const openSettingsModal = useCallback(() => {
@@ -118,13 +101,15 @@ export function AppModeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const saveApiKeys = useCallback(
-    (next: StoredApiKeys, options?: { keepOpen?: boolean }) => {
-      const prevKp = getStoredApiKeys().kinopoiskApiKey;
-      const saved = saveStoredApiKeys(next);
-      if (prevKp !== saved.kinopoiskApiKey) {
-        clearKinopoiskClientCache();
-      }
-      if (saved.tmdbApiKey) {
+    (next: StoredApiKeys, options?: { keepOpen?: boolean; persist?: boolean }) => {
+      const saved = saveStoredApiKeys(
+        {
+          ...next,
+          tmdbApiKey: getStoredApiKeys().tmdbApiKey,
+        },
+        { persist: options?.persist },
+      );
+      if (saved.kinopoiskApiKey) {
         setDemoChoice(false);
         try {
           localStorage.removeItem(DEMO_MODE_STORAGE_KEY);
@@ -143,7 +128,6 @@ export function AppModeProvider({ children }: { children: ReactNode }) {
 
   const clearApiKeys = useCallback(() => {
     clearStoredApiKeys();
-    clearKinopoiskClientCache();
   }, []);
 
   const value = useMemo<AppModeContextValue>(
@@ -151,8 +135,6 @@ export function AppModeProvider({ children }: { children: ReactNode }) {
       hasApiKey: modeState.hasApiKey,
       hasUserKeys,
       hasKinopoiskKey,
-      tmdbKeySource: effectiveTmdb.source,
-      userTmdbApiKey: storedKeys.tmdbApiKey,
       userKinopoiskApiKey: storedKeys.kinopoiskApiKey,
       keysVersion,
       isDemoMode: modeState.isDemoMode,
@@ -171,8 +153,6 @@ export function AppModeProvider({ children }: { children: ReactNode }) {
       modeState.needsSetup,
       hasUserKeys,
       hasKinopoiskKey,
-      effectiveTmdb.source,
-      storedKeys.tmdbApiKey,
       storedKeys.kinopoiskApiKey,
       keysVersion,
       settingsModalOpen,

@@ -17,13 +17,19 @@ const MAX_KEY_LENGTH: usize = 512;
 
 static NEXT_SESSION_ID: AtomicU32 = AtomicU32::new(1);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TvPairingPayload {
     #[serde(default)]
     pub tmdb_api_key: String,
     #[serde(default)]
     pub kinopoisk_api_key: String,
+}
+
+impl std::fmt::Debug for TvPairingPayload {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("TvPairingPayload { credentials: [redacted] }")
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -337,7 +343,7 @@ fn validate_and_normalize_payload(raw: TvPairingPayload) -> Result<TvPairingPayl
     let kp = raw.kinopoisk_api_key.trim().to_string();
 
     if tmdb.is_empty() && kp.is_empty() {
-        return Err("Введите хотя бы один ключ (TMDB или Kinopoisk).".to_string());
+        return Err("Введите ключ Kinopoisk Unofficial API.".to_string());
     }
 
     if tmdb.len() > MAX_KEY_LENGTH || kp.len() > MAX_KEY_LENGTH {
@@ -574,44 +580,26 @@ fn render_phone_form_html(token: &str) -> String {
   <main class="wrap">
     <section class="card">
       <div class="brand">CineScope для ТВ</div>
-      <h1>Передача API-ключей</h1>
-      <p class="subtitle">Вставьте ключи с телефона — они сразу применятся на телевизоре по домашней сети Wi-Fi.</p>
+      <h1>Подключение Кинопоиска</h1>
+      <p class="subtitle">Вставьте ключ Kinopoisk, чтобы подключить каталог на телевизоре.</p>
 
       <form id="pair-form" method="POST" action="/pair?token={safe_token}">
         <div class="field">
           <div class="label-row">
-            <label for="tmdb">TMDB API Key (v3)</label>
-            <a class="help" href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer">Где взять ключ</a>
-          </div>
-          <input
-            id="tmdb"
-            name="tmdbApiKey"
-            type="text"
-            autocomplete="off"
-            autocapitalize="off"
-            autocorrect="off"
-            spellcheck="false"
-            placeholder="Вставьте 32-символьный ключ TMDB"
-          />
-          <p class="hint">Нужен для каталога, поиска, постеров и трейлеров.</p>
-        </div>
-
-        <div class="field">
-          <div class="label-row">
-            <label for="kp">Kinopoisk API Key <span class="opt">(опционально)</span></label>
+            <label for="kp">Kinopoisk Unofficial API Key</label>
             <a class="help" href="https://kinopoiskapiunofficial.tech" target="_blank" rel="noopener noreferrer">Где взять ключ</a>
           </div>
           <input
             id="kp"
             name="kinopoiskApiKey"
-            type="text"
+            type="password"
             autocomplete="off"
             autocapitalize="off"
             autocorrect="off"
             spellcheck="false"
-            placeholder="UUID-ключ для кнопки «Смотреть»"
+            placeholder="Ключ для каталога и просмотра"
           />
-          <p class="hint">Можно оставить пустым, если хотите обновить только TMDB.</p>
+          <p class="hint">Для Kinopoisk достаточно этого ключа.</p>
         </div>
 
         <div id="status-box" class="msg" role="status" aria-live="polite"></div>
@@ -628,7 +616,6 @@ fn render_phone_form_html(token: &str) -> String {
   <script>
     (function () {{
       var form = document.getElementById('pair-form');
-      var tmdbEl = document.getElementById('tmdb');
       var kpEl = document.getElementById('kp');
       var statusBox = document.getElementById('status-box');
       var submitBtn = document.getElementById('submit-btn');
@@ -640,14 +627,13 @@ fn render_phone_form_html(token: &str) -> String {
 
       form.addEventListener('submit', function (event) {{
         event.preventDefault();
-        var tmdbApiKey = (tmdbEl.value || '').trim();
         var kinopoiskApiKey = (kpEl.value || '').trim();
 
-        if (!tmdbApiKey && !kinopoiskApiKey) {{
-          showStatus('error', 'Введите хотя бы один API-ключ перед отправкой.');
+        if (!kinopoiskApiKey) {{
+          showStatus('error', 'Введите ключ Kinopoisk перед отправкой.');
           return;
         }}
-        if (/\s/.test(tmdbApiKey) || /\s/.test(kinopoiskApiKey)) {{
+        if (/\s/.test(kinopoiskApiKey)) {{
           showStatus('error', 'Ключ не должен содержать пробелы или переносы строк.');
           return;
         }}
@@ -661,7 +647,6 @@ fn render_phone_form_html(token: &str) -> String {
           method: 'POST',
           headers: {{ 'Content-Type': 'application/json' }},
           body: JSON.stringify({{
-            tmdbApiKey: tmdbApiKey,
             kinopoiskApiKey: kinopoiskApiKey
           }})
         }})
@@ -678,9 +663,8 @@ fn render_phone_form_html(token: &str) -> String {
             submitBtn.textContent = 'Отправить на телевизор';
             return;
           }}
-          showStatus('ok', 'Ключи успешно отправлены на телевизор! Можно закрыть эту вкладку.');
+          showStatus('ok', 'Ключ успешно отправлен на телевизор! Можно закрыть эту вкладку.');
           submitBtn.textContent = 'Отправлено ✓';
-          tmdbEl.disabled = true;
           kpEl.disabled = true;
         }})
         .catch(function () {{
@@ -1130,6 +1114,21 @@ pub fn poll_pairing_session(state: &TvPairingState, session_id: Option<u32>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kinopoisk_only_payload_and_primary_form_keep_credentials_out_of_debug() {
+        let marker = "fixture-value";
+        let json = serde_json::json!({ "kinopoiskApiKey": marker });
+        let payload: TvPairingPayload = serde_json::from_value(json).unwrap();
+        let checked = validate_and_normalize_payload(payload).unwrap();
+        assert_eq!(checked.kinopoisk_api_key, marker);
+        assert!(checked.tmdb_api_key.is_empty());
+        assert!(!format!("{checked:?}").contains(marker));
+        let html = render_phone_form_html("token-fixture");
+        assert!(html.contains("name=\"kinopoiskApiKey\""));
+        assert!(!html.contains("name=\"tmdbApiKey\""));
+        assert!(html.contains("method=\"POST\""));
+    }
 
     #[test]
     fn constant_time_eq_checks_exact_match() {

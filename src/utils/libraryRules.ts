@@ -1,3 +1,4 @@
+import { getMediaItemKey } from './catalogHelpers';
 import type {
   HistoryStats,
   LibraryItem,
@@ -23,6 +24,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function isValidLibraryItem(value: unknown): value is LibraryItem {
   if (!isRecord(value)) return false;
   if (typeof value.id !== 'number') return false;
+  if (value.provider !== undefined && (value.provider !== 'kinopoisk' || !Number.isSafeInteger(value.id) || value.id <= 0)) return false;
   if (value.mediaType !== 'movie' && value.mediaType !== 'tv') return false;
   if (typeof value.title !== 'string') return false;
   if (
@@ -59,10 +61,18 @@ export function parseLibraryStorage(raw: string | null): LibraryStateV1 {
         normalizedStatus === 'watched' && typeof item.watchedAt === 'string'
           ? item.watchedAt
           : normalizedStatus === 'watched'
-            ? item.updatedAt
+            ? typeof item.updatedAt === 'string' ? item.updatedAt : null
             : null;
       return {
         ...item,
+        originalTitle: typeof item.originalTitle === 'string' ? item.originalTitle : '',
+        posterPath: typeof item.posterPath === 'string' ? item.posterPath : null,
+        year: typeof item.year === 'string' ? item.year : '',
+        genreIds: Array.isArray(item.genreIds) ? item.genreIds.filter((id) => typeof id === 'number') : [],
+        genres: Array.isArray(item.genres) ? item.genres.filter((genre) =>
+          isRecord(genre) && typeof genre.id === 'number' && typeof genre.name === 'string') : [],
+        voteAverage: typeof item.voteAverage === 'number' ? item.voteAverage : 0,
+        updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : '',
         status: normalizedStatus,
         userRating: normalizedRating,
         watchedAt: normalizedWatchedAt,
@@ -84,6 +94,8 @@ export function serializeLibraryState(state: LibraryStateV1): string {
 function mediaToLibraryBase(media: MediaItem, nowIso: string): LibraryItem {
   return {
     id: media.id,
+    provider: media.provider,
+    genreLabels: media.genreLabels,
     mediaType: media.mediaType,
     title: media.title,
     originalTitle: media.originalTitle,
@@ -112,7 +124,7 @@ export function applyTitleStatus(
   nextStatus: LibraryStatus | null,
   nowIso: string = new Date().toISOString(),
 ): LibraryItem[] {
-  const idx = items.findIndex((i) => i.id === media.id && i.mediaType === media.mediaType);
+  const idx = items.findIndex((i) => getMediaItemKey(i) === getMediaItemKey(media));
   const existing = idx >= 0 ? items[idx] : null;
 
   if (nextStatus === null && (!existing || !existing.isFavorite)) {
@@ -162,7 +174,7 @@ export function toggleFavoriteItem(
   media: MediaItem,
   nowIso: string = new Date().toISOString(),
 ): LibraryItem[] {
-  const idx = items.findIndex((i) => i.id === media.id && i.mediaType === media.mediaType);
+  const idx = items.findIndex((i) => getMediaItemKey(i) === getMediaItemKey(media));
   const existing = idx >= 0 ? items[idx] : null;
 
   const base = existing ? { ...existing } : mediaToLibraryBase(media, nowIso);
@@ -193,7 +205,7 @@ export function setTitleRating(
   // Оценка доступна только для просмотренных — если ставим оценку, переводим в «Просмотрено»
   const withWatched = applyTitleStatus(items, media, 'watched', nowIso);
   return withWatched.map((item) =>
-    item.id === media.id && item.mediaType === media.mediaType
+    getMediaItemKey(item) === getMediaItemKey(media)
       ? { ...item, userRating: clampedRating, updatedAt: nowIso }
       : item,
   );
@@ -204,10 +216,12 @@ export function removeWatchedHistoryEntry(
   id: number,
   mediaType: MediaItem['mediaType'],
   nowIso: string = new Date().toISOString(),
+  provider?: LibraryItem['provider'],
 ): LibraryItem[] {
+  const key = getMediaItemKey({ id, mediaType, provider });
   return items
     .map((item) => {
-      if (item.id !== id || item.mediaType !== mediaType) return item;
+      if (getMediaItemKey(item) !== key) return item;
       if (item.isFavorite) {
         return {
           ...item,
@@ -227,10 +241,12 @@ export function removeWatchingEntry(
   id: number,
   mediaType: MediaItem['mediaType'],
   nowIso: string = new Date().toISOString(),
+  provider?: LibraryItem['provider'],
 ): LibraryItem[] {
+  const key = getMediaItemKey({ id, mediaType, provider });
   return items
     .map((item) => {
-      if (item.id !== id || item.mediaType !== mediaType) return item;
+      if (getMediaItemKey(item) !== key) return item;
       if (item.status !== 'watching') return item;
       if (item.isFavorite) {
         return {
@@ -300,7 +316,7 @@ export function buildRecommendationProfile(items: LibraryItem[]): {
     (item) => item.status === 'watched' || item.isFavorite,
   );
   const excludeKeys = new Set(
-    items.map((item) => `${item.mediaType}:${item.id}`),
+    items.map(getMediaItemKey),
   );
 
   if (highRatedWatched.length === 0) {

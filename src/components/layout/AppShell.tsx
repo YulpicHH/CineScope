@@ -24,7 +24,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="safe-px border-b border-blue-200/80 bg-blue-50/80 px-4 py-2 text-xs text-blue-900 dark:border-blue-500/20 dark:bg-blue-950/30 dark:text-blue-200">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 sm:px-2 lg:px-4">
             <span>
-              Демо-режим: показаны демонстрационные данные без живого подключения к TMDB API.
+              Демо-режим: показаны демонстрационные данные без подключения к онлайн-каталогу.
             </span>
             <button
               type="button"
